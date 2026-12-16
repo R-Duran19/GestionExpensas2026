@@ -44,6 +44,9 @@ class PagoQrCajaTest extends TestCase
         parent::setUp();
 
         config(['services.qr_banco.webhook_secret' => self::SECRETO_WEBHOOK]);
+        // El componente de caja resuelve el servicio del contenedor: forzar
+        // el driver simulado para no golpear el banco real en los tests.
+        config(['services.qr_banco.driver' => 'fake']);
 
         foreach (['admin', 'propietario', 'inquilino'] as $rol) {
             Role::firstOrCreate(['name' => $rol, 'guard_name' => 'web']);
@@ -297,5 +300,86 @@ class PagoQrCajaTest extends TestCase
         $qr1->refresh();
         $this->assertEquals(PagoQr::ESTADO_CANCELADO, $qr1->estado);
         $this->assertEquals(PagoQr::ORIGEN_PORTAL, $qr2->origen);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | [CAJA QR] Re-enganche (admin se salió mientras esperaba el pago)
+    | y modo opcional: generar QR vs solo registrar pago externo
+    |--------------------------------------------------------------------------
+    */
+
+    public function test_banner_reenganche_al_volver_al_formulario(): void
+    {
+        $qr = $this->generarQrCaja();
+
+        // El admin se salió y volvió al formulario: el banner detecta el QR
+        $component = \Livewire\Livewire::test(\App\Livewire\Caja\Ingresos\IngresoForm::class);
+        $banner = $component->instance()->qrPendienteBanner;
+
+        $this->assertNotNull($banner);
+        $this->assertEquals($qr->alias, $banner['alias']);
+        $this->assertEquals(200.0, $banner['monto']);
+    }
+
+    public function test_banner_no_muestra_qr_si_ya_fue_pagado(): void
+    {
+        $qr = $this->generarQrCaja();
+
+        // El webhook lo acreditó mientras el admin estaba fuera => registrado,
+        // no hay nada que retomar (el ingreso ya existe)
+        $this->postWebhook([
+            'alias' => $qr->alias,
+            'monto' => 200,
+            'numeroOrdenOriginante' => 'ORD-X',
+            'nombreCliente' => 'Oficina Caja',
+            'documentoCliente' => '5556667',
+        ]);
+
+        $component = \Livewire\Livewire::test(\App\Livewire\Caja\Ingresos\IngresoForm::class);
+        $this->assertNull($component->instance()->qrPendienteBanner);
+
+        // Y el ingreso quedó registrado una sola vez
+        $this->assertEquals(1, Ingreso::count());
+    }
+
+    public function test_retomar_qr_pendiente_y_confirmar_pago_en_vivo(): void
+    {
+        $qr = $this->generarQrCaja();
+
+        $component = \Livewire\Livewire::test(\App\Livewire\Caja\Ingresos\IngresoForm::class);
+
+        // Retomar desde el banner
+        $component->call('verQrPendiente', $qr->id)
+            ->assertSet('mostrarModalQr', true)
+            ->assertSet('qrPagado', false);
+
+        // El pagador paga: fake driver marca PAGADO y el polling acredita
+        \Illuminate\Support\Facades\Cache::put("fake_qr_pago_{$qr->alias}", true, now()->addMinutes(5));
+        $component->call('verificarQrCaja', true)
+            ->assertSet('qrPagado', true)
+            ->assertSet('qrIngresoId', $qr->fresh()->ingreso_id);
+        $this->assertNotNull($component->instance()->qrNumeroRecibo);
+
+        // Finalizar limpia el formulario y el banner
+        $component->call('finalizarQrCaja')
+            ->assertSet('mostrarModalQr', false)
+            ->assertSet('qrPendienteBanner', null);
+        $this->assertEquals(0.0, (float) $this->expensa->fresh()->expensa_pendiente);
+    }
+
+    public function test_modo_registrar_no_genera_qr(): void
+    {
+        // El admin eligió "ya pagó por otro QR": NO se genera QR, va al flujo
+        // manual con comprobante (comportamiento clásico de caja)
+        \Livewire\Livewire::test(\App\Livewire\Caja\Ingresos\IngresoForm::class)
+            ->set('categoria_ingreso_id', 1)
+            ->set('esCategoriaExpensas', true)
+            ->set('metodo_pago', 'qr')
+            ->set('qrModo', 'registrar')
+            ->call('mostrarConfirmacion')
+            ->assertSet('mostrarModalQr', false);
+
+        $this->assertEquals(0, PagoQr::count());
     }
 }

@@ -18,6 +18,7 @@ use Livewire\Component;
 use Livewire\WithFileUploads;
 use Livewire\Attributes\Validate;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Computed;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -105,6 +106,13 @@ class IngresoForm extends Component
     // con su app bancaria y la acreditación es automática (webhook/polling)
     // por el MISMO pipeline idempotente del portal. El ingreso NUNCA se
     // registra manualmente en este flujo.
+    //
+    // qrModo (opción explícita del admin):
+    // - 'generar':  genera el QR bancario y lo verifica en vivo.
+    // - 'registrar': el pago YA se hizo por otro QR (genérico/estático):
+    //                solo se registra manualmente con comprobante.
+    public string $qrModo = 'generar';
+
     #[Locked]
     public ?int $qrActivoId = null;
 
@@ -112,6 +120,9 @@ class IngresoForm extends Component
     public bool $qrPagado = false;
     public ?int $qrIngresoId = null;
     public ?string $qrNumeroRecibo = null;
+
+    /** Banner de re-enganche: QR de caja pendiente cuando el admin se salió. */
+    public ?array $qrPendienteBanner = null;
 
     protected $messages = [
         'categoria_ingreso_id.required' => 'La categoría es obligatoria',
@@ -164,6 +175,10 @@ class IngresoForm extends Component
                 $this->cargarDetallesIngresoExpensas($ingreso);
             }
         }
+
+        // [CAJA QR] Re-enganche: si hay un QR de caja pendiente (el admin se
+        // salió del formulario mientras esperaba el pago), avisar al volver.
+        $this->cargarQrPendienteCaja();
     }
 
     /**
@@ -879,6 +894,68 @@ class IngresoForm extends Component
     }
 
     /**
+     * [CAJA QR — RE-ENGANCHE] Detectar un QR de caja pendiente al entrar al
+     * formulario. Cubre el accidente "el admin se salió / cerró el formulario
+     * mientras esperaba el pago": el QR sigue vivo en el banco y el webhook lo
+     * acreditará igual; el banner permite retomarlo (y ver el éxito si ya se
+     * pagó) en vez de generarlo de nuevo o registrarlo a mano por duplicado.
+     */
+    protected function cargarQrPendienteCaja(): void
+    {
+        $qr = PagoQr::pendientes()
+            ->where('origen', PagoQr::ORIGEN_CAJA)
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$qr) {
+            $this->qrPendienteBanner = null;
+            return;
+        }
+
+        $persona = null;
+        if ($qr->pagador_tipo === 'inquilino') {
+            $persona = \App\Models\Inquilino::find($qr->pagador_id);
+        } else {
+            $persona = \App\Models\Propietario::find($qr->pagador_id);
+        }
+
+        $this->qrPendienteBanner = [
+            'id' => $qr->id,
+            'alias' => $qr->alias,
+            'monto' => (float) $qr->monto,
+            'vence' => $qr->fecha_vencimiento->format('H:i'),
+            'pagador' => $persona?->nombre_completo ?? ($persona ? "{$persona->nombre} {$persona->apellido}" : "{$qr->pagador_tipo} #{$qr->pagador_id}"),
+        ];
+    }
+
+    /**
+     * Retomar el QR pendiente desde el banner: reabre el modal de verificación.
+     * Si ya fue pagado (webhook lo acreditó mientras el admin estaba fuera),
+     * muestra directamente la pantalla de éxito.
+     */
+    public function verQrPendiente(int $id): void
+    {
+        $qr = PagoQr::find($id);
+
+        if (!$qr) {
+            $this->qrPendienteBanner = null;
+            return;
+        }
+
+        $this->qrActivoId = $qr->id;
+        $this->mostrarModalQr = true;
+
+        if ($qr->estado === PagoQr::ESTADO_PAGADO) {
+            // Ya acreditado mientras tanto: éxito directo
+            $this->sincronizarEstadoQr($qr);
+        } else {
+            $this->qrPagado = false;
+            $this->qrIngresoId = null;
+            $this->qrNumeroRecibo = null;
+        }
+    }
+
+    /**
      * Distribución exacta elegida en caja, con unidad_codigo (como el portal).
      */
     protected function obtenerSeleccionQr(): ?array
@@ -1098,6 +1175,7 @@ class IngresoForm extends Component
             ]);
         }
 
+        $this->qrPendienteBanner = null;
         $this->cerrarModalQr();
     }
 
@@ -1123,6 +1201,7 @@ class IngresoForm extends Component
             $this->limpiarFormulario();
         }
 
+        $this->qrPendienteBanner = null;
         $this->cerrarModalQr();
     }
 
@@ -1159,11 +1238,12 @@ class IngresoForm extends Component
             throw $e;
         }
 
-        // [CAJA QR] Pago presencial en oficina: en CREACIÓN de expensas el
-        // método QR genera el QR bancario y lo verifica en vivo; el ingreso
-        // se crea solo cuando el banco confirma la acreditación (pipeline
-        // idempotente del portal). No pasa por el guardado manual.
-        if ($this->esCategoriaExpensas && !$this->ingreso_id && $this->metodo_pago === 'qr') {
+        // [CAJA QR] Solo si el admin eligió GENERAR: se crea el QR bancario y
+        // se verifica en vivo; el ingreso se registra solo cuando el banco
+        // confirma (pipeline idempotente del portal). Si eligió 'registrar'
+        // (ya pagó por otro QR genérico), continúa el flujo manual de abajo.
+        if ($this->esCategoriaExpensas && !$this->ingreso_id
+            && $this->metodo_pago === 'qr' && $this->qrModo === 'generar') {
             $this->generarQrCaja();
             return;
         }

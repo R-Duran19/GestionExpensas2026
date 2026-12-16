@@ -32,6 +32,40 @@
                 </div>
             @endif
 
+        {{-- [CAJA QR] Banner de re-enganche: QR de caja pendiente (el admin
+            se salió del formulario mientras esperaba el pago) --}}
+        @if($qrPendienteBanner)
+            <div class="bg-purple-50 border-l-4 border-purple-400 p-4 mb-6">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-start gap-3">
+                        <i class="fas fa-qrcode text-purple-500 mt-0.5"></i>
+                        <div>
+                            <h3 class="text-sm font-medium text-purple-800">QR de caja pendiente de cobro</h3>
+                            <p class="text-xs text-purple-700 mt-1">
+                                <span class="font-medium">{{ $qrPendienteBanner['pagador'] }}</span> —
+                                Bs {{ number_format($qrPendienteBanner['monto'], 2, ',', '.') }} —
+                                alias <span class="font-mono">{{ $qrPendienteBanner['alias'] }}</span> —
+                                vence {{ $qrPendienteBanner['vence'] }}.
+                                Si ya se pagó, retómalo para ver el recibo; si no, puedes retomarlo o cancelarlo.
+                            </p>
+                        </div>
+                    </div>
+                    <div class="flex gap-2 flex-shrink-0">
+                        <button type="button"
+                                wire:click="verQrPendiente({{ $qrPendienteBanner['id'] }})"
+                                class="bg-purple-600 hover:bg-purple-700 text-white px-3 py-2 rounded-lg text-xs font-medium transition">
+                            <i class="fas fa-eye mr-1"></i> Retomar QR
+                        </button>
+                        <button type="button"
+                                wire:click="cancelarQrCaja"
+                                class="border border-purple-300 text-purple-700 px-3 py-2 rounded-lg text-xs font-medium hover:bg-purple-100 transition">
+                            Cancelar
+                        </button>
+                    </div>
+                </div>
+            </div>
+        @endif
+
             <form wire:submit="mostrarConfirmacion">
                 {{-- SECCIÓN: DATOS GENERALES --}}
                 <div class="mb-6">
@@ -520,24 +554,63 @@
 
                 {{-- SECCIÓN: COMPROBANTE --}}
                 @if($esCategoriaExpensas && !$ingreso_id && $metodo_pago === 'qr')
-                    {{-- [CAJA QR] El QR bancario se genera y verifica en vivo:
-                        el banco ES la verificación, no requiere comprobante --}}
+                    {{-- [CAJA QR] Elección explícita del admin: generar el QR
+                        bancario AHORA, o solo registrar un pago ya hecho con
+                        otro QR (genérico/estático) --}}
                     <div class="mb-6">
-                        <div class="bg-emerald-50 border-l-4 border-emerald-400 p-4">
-                            <div class="flex items-start gap-3">
-                                <i class="fas fa-qrcode text-emerald-500 mt-0.5 text-lg"></i>
-                                <div>
-                                    <h3 class="text-sm font-medium text-emerald-800">Cobro con QR bancario</h3>
-                                    <p class="text-xs text-emerald-700 mt-1">
-                                        Al confirmar se genera un QR con el monto y la distribución seleccionada.
-                                        El pagador lo escanea con su app bancaria y el pago se acredita e
-                                        registra automáticamente cuando el banco lo confirma.
-                                    </p>
+                        <h2 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-4 pb-2 border-b">
+                            <i class="fas fa-qrcode mr-2"></i>Cobro con QR
+                        </h2>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                            <label class="border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'generar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
+                                <input type="radio" value="generar" wire:model.live="qrModo" class="sr-only">
+                                <div class="flex items-start gap-2">
+                                    <i class="fas fa-qrcode text-emerald-600 mt-0.5"></i>
+                                    <div>
+                                        <span class="text-sm font-medium text-gray-900">Generar QR bancario ahora</span>
+                                        <p class="text-xs text-gray-500 mt-0.5">
+                                            El pagador escanea aquí mismo; el pago se verifica y se registra automáticamente.
+                                        </p>
+                                    </div>
+                                </div>
+                            </label>
+
+                            <label class="border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'registrar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
+                                <input type="radio" value="registrar" wire:model.live="qrModo" class="sr-only">
+                                <div class="flex items-start gap-2">
+                                    <i class="fas fa-clipboard-check text-indigo-600 mt-0.5"></i>
+                                    <div>
+                                        <span class="text-sm font-medium text-gray-900">Ya pagó por otro QR — solo registrar</span>
+                                        <p class="text-xs text-gray-500 mt-0.5">
+                                            Pago hecho con un QR genérico/estático: se registra manualmente con comprobante.
+                                        </p>
+                                    </div>
+                                </div>
+                            </label>
+                        </div>
+
+                        @if($qrModo === 'generar')
+                            <div class="bg-emerald-50 border-l-4 border-emerald-400 p-4">
+                                <div class="flex items-start gap-3">
+                                    <i class="fas fa-info-circle text-emerald-500 mt-0.5"></i>
+                                    <div>
+                                        <p class="text-sm text-emerald-800">
+                                            Al confirmar se genera un QR con el monto y la distribución seleccionada.
+                                            No requiere comprobante: el banco confirma el pago.
+                                        </p>
+                                        <p class="text-xs text-emerald-600 mt-1">
+                                            Si te sales del formulario mientras esperas el pago, el QR sigue vivo:
+                                            al volver verás un aviso para retomarlo o cancelarlo.
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
+                        @endif
                     </div>
-                @else
+                @endif
+
+                @unless($esCategoriaExpensas && !$ingreso_id && $metodo_pago === 'qr' && $qrModo === 'generar')
                 <div class="mb-6">
                     <h2 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-4 pb-2 border-b">
                         <i class="fas fa-image mr-2"></i>Comprobante de Pago
@@ -592,7 +665,7 @@
                         @endif
                     @endif
                 </div>
-                @endif
+                @endunless
 
                 {{-- Botones de acción --}}
                 <div class="pt-6 border-t border-gray-200">
@@ -608,7 +681,7 @@
                             <button type="submit"
                                     @if($totalAPagar <= 0) disabled @endif
                                     class="bg-green-600 hover:bg-green-700 text-white px-8 py-2.5 rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed font-medium">
-                                @if(!$ingreso_id && $metodo_pago === 'qr')
+                                @if(!$ingreso_id && $metodo_pago === 'qr' && $qrModo === 'generar')
                                     <i class="fas fa-qrcode mr-2"></i>
                                     Generar QR ({{ number_format($totalAPagar, 2, ',', '.') }} Bs)
                                 @else
