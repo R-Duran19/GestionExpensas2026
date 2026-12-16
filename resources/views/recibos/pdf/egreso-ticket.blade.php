@@ -100,33 +100,42 @@
             color: #dc2626;
         }
 
-        .row {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 1mm;
+        /* Tablas en vez de flex — compatible DomPDF */
+        table.info {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        table.info td {
             font-size: 10px;
+            padding: 1mm 0;
+            vertical-align: top;
         }
 
-        .label {
+        table.info td.label {
             font-weight: bold;
+            width: 38mm;
         }
 
-        .value {
+        table.info td.value {
             text-align: right;
+        }
+
+        .category-badge {
+            display: inline-block;
+            padding: 1mm 2mm;
+            background: #fef2f2;
+            border: 1px solid #dc2626;
+            font-size: 9px;
+            font-weight: bold;
+            color: #dc2626;
         }
 
         .totals {
             margin-top: 2mm;
         }
 
-        .total-row {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 1mm;
-            font-size: 11px;
-        }
-
-        .total-final {
+        table.info td.total-final {
             border-top: 2px solid #dc2626;
             border-bottom: 2px solid #dc2626;
             padding: 2mm 0;
@@ -162,17 +171,6 @@
         .fecha-generacion {
             color: #666;
             font-size: 8px;
-        }
-
-        .category-badge {
-            display: inline-block;
-            padding: 1mm 2mm;
-            background: #fef2f2;
-            border: 1px solid #dc2626;
-            border-radius: 1mm;
-            font-size: 9px;
-            font-weight: bold;
-            color: #dc2626;
         }
     </style>
 </head>
@@ -216,41 +214,49 @@
         <div class="section">
             <div class="section-title">DETALLE DEL PAGO</div>
 
-            @if($egreso->categoria)
-                <div class="row">
-                    <span class="label">Categoría:</span>
-                    <span class="value">
-                        <span class="category-badge">{{ $egreso->categoria->nombre }}</span>
-                    </span>
-                </div>
-            @endif
+            <table class="info">
+                <tbody>
+                    @if($egreso->categoria)
+                        <tr>
+                            <td class="label">Categoría:</td>
+                            <td class="value">
+                                <span class="category-badge">{{ $egreso->categoria->nombre }}</span>
+                            </td>
+                        </tr>
+                    @endif
 
-            @if($egreso->concepto)
-                <div class="row">
-                    <span class="label">Concepto:</span>
-                    <span class="value">{{ $egreso->concepto }}</span>
-                </div>
-            @endif
+                    @if($egreso->concepto)
+                        <tr>
+                            <td class="label">Concepto:</td>
+                            <td class="value">{{ $egreso->concepto }}</td>
+                        </tr>
+                    @endif
 
-            @if($egreso->numero_comprobante)
-                <div class="row">
-                    <span class="label">N° Comprobante:</span>
-                    <span class="value">{{ $egreso->numero_comprobante }}</span>
-                </div>
-            @endif
+                    @if($egreso->numero_comprobante)
+                        <tr>
+                            <td class="label">N° Comprobante:</td>
+                            <td class="value">{{ $egreso->numero_comprobante }}</td>
+                        </tr>
+                    @endif
 
-            @if($egreso->proveedor)
-                <div class="row">
-                    <span class="label">Proveedor:</span>
-                    <span class="value">{{ $egreso->proveedor }}</span>
-                </div>
-            @endif
+                    @if($egreso->proveedor)
+                        <tr>
+                            <td class="label">Proveedor:</td>
+                            <td class="value">{{ $egreso->proveedor }}</td>
+                        </tr>
+                    @endif
+                </tbody>
+            </table>
 
             <div class="totals">
-                <div class="total-row total-final">
-                    <span class="label">TOTAL PAGADO:</span>
-                    <span class="value">${{ number_format($egreso->importe, 2, ',', '.') }}</span>
-                </div>
+                <table class="info">
+                    <tbody>
+                        <tr>
+                            <td class="label total-final" style="width: 45mm; font-size: 12px;">TOTAL PAGADO:</td>
+                            <td class="value total-final">${{ number_format($egreso->importe, 2, ',', '.') }}</td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
