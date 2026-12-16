@@ -34,7 +34,7 @@ class PagosQrAdmin extends Component
     {
         return PagoQr::query()
             ->when($this->filtroEstado !== '', fn ($q) => $q->where('estado', $this->filtroEstado))
-            ->with(['user', 'unidad', 'ingreso'])
+            ->with(['user', 'unidad', 'ingreso', 'generadoPor'])
             ->orderByDesc('id')
             ->paginate(15);
     }

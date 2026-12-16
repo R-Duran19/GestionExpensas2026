@@ -61,18 +61,41 @@ class PagoQrService
     /**
      * Crear una nueva intención de pago (cancelando el QR activo previo).
      *
-     * @param  User  $user  Usuario del portal (propietario/inquilino)
+     * @param  User  $user  Usuario del portal (propietario/inquilino). En caja,
+     *               si el pagador no tiene usuario de portal, es el usuario admin.
      * @param  int   $unidadId  Unidad a pagar (debe ser del pagador)
      * @param  float $monto  Monto ELEGIDO (sugerido o libre)
      * @param  array $seleccion  Expensas sugeridas (informativo)
+     * @param  array|null $opciones  [CAJA QR] Overrides opcionales:
+     *                - pagador_tipo / pagador_id: la persona REAL que paga
+     *                  (propietario/inquilino presente en caja), aunque su
+     *                  cuenta de portal sea otra o no exista.
+     *                - origen: 'portal' (default) | 'caja'.
+     *                - generado_por_id: admin que generó el QR en caja.
      */
-    public function crearIntencion(User $user, int $unidadId, float $monto, array $seleccion = []): PagoQr
+    public function crearIntencion(User $user, int $unidadId, float $monto, array $seleccion = [], ?array $opciones = null): PagoQr
     {
-        // Regla de oro: 1 QR activo por usuario
-        $activo = $this->obtenerActivo($user);
+        $origen = $opciones['origen'] ?? 'portal';
+        $pagadorTipo = $opciones['pagador_tipo'] ?? $user->tipo;
+        $pagadorId = $opciones['pagador_id'] ?? $user->persona_id;
 
-        if ($activo) {
-            $this->cancelar($activo);
+        if ($origen === 'caja') {
+            // [CAJA QR] Regla por PAGADOR (no por usuario): cancelar TODO QR
+            // pendiente del mismo propietario/inquilino — incluido uno abierto
+            // desde el portal — para que no existan dos QR cobrables de la
+            // misma persona a la vez (riesgo de doble pago).
+            PagoQr::pendientes()
+                ->where('pagador_tipo', $pagadorTipo)
+                ->where('pagador_id', $pagadorId)
+                ->get()
+                ->each(fn (PagoQr $qr) => $this->cancelar($qr));
+        } else {
+            // Regla de oro del portal: 1 QR activo por usuario
+            $activo = $this->obtenerActivo($user);
+
+            if ($activo) {
+                $this->cancelar($activo);
+            }
         }
 
         $vencimiento = now()->addHours((int) config('services.qr_banco.vencimiento_horas', 24));
@@ -85,14 +108,16 @@ class PagoQrService
 
         return PagoQr::create([
             'user_id' => $user->id,
-            'pagador_tipo' => $user->tipo,
-            'pagador_id' => $user->persona_id,
+            'pagador_tipo' => $pagadorTipo,
+            'pagador_id' => $pagadorId,
             'unidad_id' => $unidadId,
             'alias' => $alias,
             'monto' => $monto,
             'moneda' => 'BOB',
             'seleccion' => $seleccion,
             'glosa' => $glosa,
+            'origen' => $origen,
+            'generado_por_id' => $opciones['generado_por_id'] ?? null,
             'estado' => PagoQr::ESTADO_PENDIENTE,
             'fecha_vencimiento' => $vencimiento,
             'imagen_qr' => $respuesta['imagen_qr'],

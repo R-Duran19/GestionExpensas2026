@@ -120,7 +120,7 @@
                                 wire:model.live="metodo_pago">
                                 <option value="efectivo">Efectivo</option>
                                 <option value="transferencia">Transferencia/Depósito</option>
-                                <option value="qr">QR</option>
+                                <option value="qr">{{ $esCategoriaExpensas && !$ingreso_id ? 'QR — Generar y cobrar en caja' : 'QR' }}</option>
                                 <option value="otro">Otro</option>
                             </select>
                             @error('metodo_pago')
@@ -519,6 +519,25 @@
                 </div>
 
                 {{-- SECCIÓN: COMPROBANTE --}}
+                @if($esCategoriaExpensas && !$ingreso_id && $metodo_pago === 'qr')
+                    {{-- [CAJA QR] El QR bancario se genera y verifica en vivo:
+                        el banco ES la verificación, no requiere comprobante --}}
+                    <div class="mb-6">
+                        <div class="bg-emerald-50 border-l-4 border-emerald-400 p-4">
+                            <div class="flex items-start gap-3">
+                                <i class="fas fa-qrcode text-emerald-500 mt-0.5 text-lg"></i>
+                                <div>
+                                    <h3 class="text-sm font-medium text-emerald-800">Cobro con QR bancario</h3>
+                                    <p class="text-xs text-emerald-700 mt-1">
+                                        Al confirmar se genera un QR con el monto y la distribución seleccionada.
+                                        El pagador lo escanea con su app bancaria y el pago se acredita e
+                                        registra automáticamente cuando el banco lo confirma.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                @else
                 <div class="mb-6">
                     <h2 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-4 pb-2 border-b">
                         <i class="fas fa-image mr-2"></i>Comprobante de Pago
@@ -573,6 +592,7 @@
                         @endif
                     @endif
                 </div>
+                @endif
 
                 {{-- Botones de acción --}}
                 <div class="pt-6 border-t border-gray-200">
@@ -588,8 +608,13 @@
                             <button type="submit"
                                     @if($totalAPagar <= 0) disabled @endif
                                     class="bg-green-600 hover:bg-green-700 text-white px-8 py-2.5 rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed font-medium">
-                                <i class="fas fa-save mr-2"></i>
-                                Registrar Pago ({{ number_format($totalAPagar, 2, ',', '.') }} Bs)
+                                @if(!$ingreso_id && $metodo_pago === 'qr')
+                                    <i class="fas fa-qrcode mr-2"></i>
+                                    Generar QR ({{ number_format($totalAPagar, 2, ',', '.') }} Bs)
+                                @else
+                                    <i class="fas fa-save mr-2"></i>
+                                    Registrar Pago ({{ number_format($totalAPagar, 2, ',', '.') }} Bs)
+                                @endif
                             </button>
                         @else
                             <button type="submit"
@@ -768,6 +793,111 @@
                         Confirmar
                     </button>
                 </div>
+            </div>
+        </div>
+    @endif
+
+    {{-- [CAJA QR] Modal de cobro con QR bancario --}}
+    @if($mostrarModalQr && $this->qrActivo)
+        <div class="fixed inset-0 bg-gray-900 bg-opacity-70 overflow-y-auto h-full w-full z-50" @if(!$qrPagado) wire:poll.10s="verificarQrCaja()" @endif>
+            <div class="relative top-10 mx-auto p-5 border w-full max-w-md shadow-xl rounded-md bg-white">
+                @if(!$qrPagado)
+                    {{-- Esperando el pago --}}
+                    <div class="text-center mb-4">
+                        <h3 class="text-lg font-semibold text-gray-900">
+                            <i class="fas fa-qrcode text-emerald-600 mr-2"></i>
+                            Esperando pago con QR
+                        </h3>
+                        <p class="text-sm text-gray-500 mt-1">
+                            El pagador escanea con su app bancaria
+                        </p>
+                    </div>
+
+                    <div class="bg-white border-2 border-emerald-200 rounded-xl p-4 mb-4 text-center">
+                        <img src="{{ $this->qrActivo->imagen_qr }}" alt="QR de pago"
+                             class="mx-auto max-w-[240px] w-full h-auto">
+                    </div>
+
+                    <div class="bg-gray-50 rounded-lg p-4 mb-4 space-y-2 text-sm">
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Pagador:</span>
+                            <span class="font-medium">{{ $nombre_propietario }}</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Monto exacto:</span>
+                            <span class="font-bold text-emerald-600 text-base">{{ number_format($this->qrActivo->monto, 2, ',', '.') }} Bs</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Alias:</span>
+                            <span class="font-mono text-xs">{{ $this->qrActivo->alias }}</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Vence:</span>
+                            <span>{{ $this->qrActivo->fecha_vencimiento->format('H:i') }}</span>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-center gap-2 text-xs text-gray-500 mb-4">
+                        <span wire:loading wire:target="verificarQrCaja" class="text-emerald-600">
+                            <i class="fas fa-sync fa-spin mr-1"></i> Verificando con el banco...
+                        </span>
+                        <span wire:loading.remove wire:target="verificarQrCaja">
+                            <i class="fas fa-circle-notch fa-spin text-emerald-400 mr-1"></i>
+                            Verificación automática cada 10 s
+                        </span>
+                    </div>
+
+                    <div class="flex gap-3">
+                        <button type="button"
+                                wire:click="cancelarQrCaja"
+                                class="flex-1 px-4 py-2.5 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition font-medium">
+                            Cancelar QR
+                        </button>
+                        <button type="button"
+                                wire:click="verificarQrCaja(true)"
+                                class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg transition font-medium">
+                            <i class="fas fa-sync mr-1"></i>
+                            Verificar ahora
+                        </button>
+                    </div>
+                @else
+                    {{-- ¡Pago acreditado! --}}
+                    <div class="text-center mb-4">
+                        <div class="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                            <i class="fas fa-check text-emerald-600 text-2xl"></i>
+                        </div>
+                        <h3 class="text-lg font-semibold text-gray-900">¡Pago confirmado!</h3>
+                        <p class="text-sm text-gray-500 mt-1">El banco confirmó el pago y el ingreso fue registrado</p>
+                    </div>
+
+                    <div class="bg-emerald-50 rounded-lg p-4 mb-4 space-y-2 text-sm">
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Recibo:</span>
+                            <span class="font-mono font-bold text-emerald-700">{{ $qrNumeroRecibo ?? '—' }}</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Pagador:</span>
+                            <span class="font-medium">{{ $nombre_propietario }}</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Método:</span>
+                            <span class="font-medium">QR bancario</span>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-col gap-2">
+                        <a href="{{ route('caja.ingresos.pdf.descargar', $qrIngresoId) }}"
+                           class="w-full bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg transition font-medium text-center">
+                            <i class="fas fa-file-pdf mr-1"></i>
+                            Descargar recibo PDF
+                        </a>
+                        <button type="button"
+                                wire:click="finalizarQrCaja"
+                                class="w-full px-4 py-2.5 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition font-medium">
+                            Finalizar y registrar otro pago
+                        </button>
+                    </div>
+                @endif
             </div>
         </div>
     @endif

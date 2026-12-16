@@ -24,6 +24,7 @@
                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Alias</th>
                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Pagador</th>
                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Unidad</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Origen</th>
                         <th class="px-4 py-3 text-right text-xs font-semibold text-gray-500 uppercase">Monto</th>
                         <th class="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Estado</th>
                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Ingreso</th>
@@ -40,6 +41,16 @@
                                 <span class="text-xs text-gray-400 block capitalize">{{ $qr->pagador_tipo }}</span>
                             </td>
                             <td class="px-4 py-3 text-gray-700">{{ $qr->unidad?->codigo ?? '—' }}</td>
+                            <td class="px-4 py-3 text-center">
+                                @if ($qr->origen === PagoQr::ORIGEN_CAJA)
+                                    <span class="text-xs px-2 py-1 rounded-full bg-purple-100 text-purple-700"
+                                          title="Generado en caja por {{ $qr->generadoPor?->name ?? 'admin' }}">
+                                        <i class="fa-solid fa-store mr-1"></i>Caja
+                                    </span>
+                                @else
+                                    <span class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-600">Portal</span>
+                                @endif
+                            </td>
                             <td class="px-4 py-3 text-right font-semibold text-gray-800">Bs {{ number_format((float) $qr->monto, 2) }}</td>
                             <td class="px-4 py-3 text-center">
                                 @php
@@ -82,11 +93,11 @@
                             </td>
                         </tr>
                     @empty
-                        <tr>
-                            <td colspan="8" class="px-4 py-10 text-center text-gray-400">
-                                No hay pagos QR{{ $filtroEstado ? " con estado \"{$filtroEstado}\"" : '' }}.
-                            </td>
-                        </tr>
+                    <tr>
+                        <td colspan="9" class="px-4 py-10 text-center text-gray-400">
+                            No hay pagos QR{{ $filtroEstado ? " con estado \"{$filtroEstado}\"" : '' }}.
+                        </td>
+                    </tr>
                     @endforelse
                 </tbody>
             </table>

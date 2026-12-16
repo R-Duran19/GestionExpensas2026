@@ -22,6 +22,10 @@ class PagoQr extends Model
     public const ESTADO_CANCELADO = 'cancelado';
     public const ESTADO_DIVERGENTE = 'pagado_monto_divergente';
 
+    // [CAJA QR] Origen de la intención
+    public const ORIGEN_PORTAL = 'portal';
+    public const ORIGEN_CAJA = 'caja';
+
     protected $table = 'pagos_qr';
 
     protected $fillable = [
@@ -34,6 +38,8 @@ class PagoQr extends Model
         'moneda',
         'seleccion',
         'glosa',
+        'origen',
+        'generado_por_id',
         'estado',
         'fecha_vencimiento',
         'imagen_qr',
@@ -54,6 +60,11 @@ class PagoQr extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function generadoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'generado_por_id');
     }
 
     public function unidad(): BelongsTo

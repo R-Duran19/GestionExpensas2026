@@ -9,12 +9,17 @@ use App\Models\Propietario;
 use App\Models\Inquilino;
 use App\Models\Expensa;
 use App\Models\SaldoAFavor;
+use App\Models\PagoQr;
+use App\Models\User;
 use App\Services\IngresoService;
 use App\Services\PagoExpensaService;
+use App\Services\QrBanco\PagoQrService;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Livewire\Attributes\Validate;
+use Livewire\Attributes\Locked;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 
 class IngresoForm extends Component
@@ -94,6 +99,19 @@ class IngresoForm extends Component
     // Campos del formulario para expensas
     #[Validate('nullable|string')]
     public $nombre_propietario = '';
+
+    // === [CAJA QR] Cobro con QR bancario en oficina ===
+    // El admin genera el QR con la distribución elegida; el pagador escanea
+    // con su app bancaria y la acreditación es automática (webhook/polling)
+    // por el MISMO pipeline idempotente del portal. El ingreso NUNCA se
+    // registra manualmente en este flujo.
+    #[Locked]
+    public ?int $qrActivoId = null;
+
+    public bool $mostrarModalQr = false;
+    public bool $qrPagado = false;
+    public ?int $qrIngresoId = null;
+    public ?string $qrNumeroRecibo = null;
 
     protected $messages = [
         'categoria_ingreso_id.required' => 'La categoría es obligatoria',
@@ -844,6 +862,275 @@ class IngresoForm extends Component
         return $expensasAProcesar;
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | [CAJA QR] Generación y verificación de QR bancario en caja
+    |--------------------------------------------------------------------------
+    */
+
+    #[Computed]
+    public function qrActivo(): ?PagoQr
+    {
+        if (!$this->qrActivoId) {
+            return null;
+        }
+
+        return PagoQr::find($this->qrActivoId);
+    }
+
+    /**
+     * Distribución exacta elegida en caja, con unidad_codigo (como el portal).
+     */
+    protected function obtenerSeleccionQr(): ?array
+    {
+        $distribucion = $this->obtenerExpensasAPagar();
+
+        if (empty($distribucion)) {
+            return null;
+        }
+
+        // Mapa expensa_id => unidad_codigo desde las filas del selector
+        $codigosPorExpensa = [];
+        foreach ($this->deudasPendientes as $periodoData) {
+            foreach ($periodoData['expensas'] as $fila) {
+                $codigosPorExpensa[$fila['expensa_id']] = $fila['unidad_codigo'];
+            }
+        }
+
+        $distribucion = array_map(function ($fila) use ($codigosPorExpensa) {
+            $fila['unidad_codigo'] = $codigosPorExpensa[$fila['expensa_id']] ?? 'N/D';
+            return $fila;
+        }, $distribucion);
+
+        $unidades = collect($distribucion)->pluck('unidad_codigo')->unique()->values()->all();
+        $monto = round(collect($distribucion)->sum('monto_aplicar'), 2);
+        $glosa = count($unidades) > 1
+            ? 'Expensas ' . count($unidades) . ' unidades'
+            : 'Expensas unidad ' . ($unidades[0] ?? 'N/D');
+
+        return [
+            'glosa' => $glosa,
+            'unidades' => $unidades,
+            'distribucion' => $distribucion,
+            'monto' => $monto,
+        ];
+    }
+
+    /**
+     * Generar el QR bancario con la selección actual (pago presencial en caja).
+     */
+    public function generarQrCaja(): void
+    {
+        $this->authorize('create', \App\Models\Ingreso::class);
+
+        $seleccion = $this->obtenerSeleccionQr();
+
+        if (!$seleccion) {
+            $this->dispatch('alerta', [
+                'tipo' => 'warning',
+                'titulo' => 'Atención',
+                'mensaje' => 'Debe seleccionar al menos una deuda para pagar',
+            ]);
+            return;
+        }
+
+        // Pagador real (el propietario/inquilino presente en caja)
+        if (!$this->propietarioSeleccionado) {
+            $this->dispatch('alerta', [
+                'tipo' => 'warning',
+                'titulo' => 'Atención',
+                'mensaje' => 'Debe seleccionar el propietario o inquilino que paga',
+            ]);
+            return;
+        }
+
+        try {
+            $pagadorTipo = $this->propietarioSeleccionado instanceof Inquilino
+                ? 'inquilino'
+                : 'propietario';
+            $pagadorId = $this->propietarioSeleccionado->id;
+
+            // Usuario de portal del pagador (para trazabilidad user_id).
+            // Si no tiene cuenta de portal, el QR queda a nombre del admin
+            // (FK obligatoria) pero pagador_* conserva a la persona real.
+            $userPagador = User::where('tipo', $pagadorTipo)
+                ->where('persona_id', $pagadorId)
+                ->first() ?? auth()->user();
+
+            // Unidad de referencia = la del primer ítem de la distribución
+            $primeraUnidadId = Expensa::find($seleccion['distribucion'][0]['expensa_id'])?->unidad_id
+                ?? $this->unidadesPropietario->first()?->id;
+
+            $qr = app(PagoQrService::class)->crearIntencion(
+                $userPagador,
+                (int) $primeraUnidadId,
+                $seleccion['monto'],
+                array_intersect_key($seleccion, ['glosa' => 1, 'unidades' => 1, 'distribucion' => 1]),
+                [
+                    'pagador_tipo' => $pagadorTipo,
+                    'pagador_id' => $pagadorId,
+                    'origen' => PagoQr::ORIGEN_CAJA,
+                    'generado_por_id' => auth()->id(),
+                ]
+            );
+
+            $this->qrActivoId = $qr->id;
+            $this->mostrarModalQr = true;
+            $this->qrPagado = false;
+            $this->qrIngresoId = null;
+            $this->qrNumeroRecibo = null;
+
+            $this->dispatch('alerta', [
+                'tipo' => 'success',
+                'titulo' => 'QR generado',
+                'mensaje' => 'Pide al pagador que escanee el QR con su app bancaria.',
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+            $this->dispatch('alerta', [
+                'tipo' => 'error',
+                'titulo' => 'Error',
+                'mensaje' => 'No se pudo generar el QR: ' . $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Verificar estado del QR en el banco (polling automático + botón manual).
+     * Idéntico al pipeline del portal: verificarYAcreditar es idempotente,
+     * el webhook del banco puede acreditarlo en paralelo sin conflicto.
+     */
+    public function verificarQrCaja(bool $forzar = false): void
+    {
+        $qr = $this->qrActivo;
+
+        if (!$qr) {
+            return;
+        }
+
+        if (!$qr->estaPendiente()) {
+            $this->sincronizarEstadoQr($qr);
+            return;
+        }
+
+        // Guarda anti-apilamiento (igual que el portal): el polling, el botón
+        // manual y el webhook compiten por el lock del QR.
+        $claveEnCurso = "qr_verif_en_curso_{$qr->id}";
+        if (Cache::has($claveEnCurso)) {
+            return;
+        }
+        Cache::put($claveEnCurso, true, now()->addSeconds(10));
+
+        try {
+            try {
+                $this->serviceQr()->verificarYAcreditar($qr, $forzar);
+            } catch (\Throwable $e) {
+                report($e);
+                // Banco caído: el QR sigue activo; solo el click manual avisa.
+                if ($forzar) {
+                    $this->dispatch('alerta', [
+                        'tipo' => 'error',
+                        'titulo' => 'No se pudo verificar',
+                        'mensaje' => 'El banco no respondió. El QR sigue activo; intenta de nuevo en unos segundos.',
+                    ]);
+                }
+                return;
+            }
+
+            $this->sincronizarEstadoQr($qr, $forzar);
+        } finally {
+            Cache::forget($claveEnCurso);
+        }
+    }
+
+    /**
+     * Reflejar el estado del QR en la UI tras una verificación.
+     */
+    protected function sincronizarEstadoQr(PagoQr $qr, bool $forzar = false): void
+    {
+        $qr->refresh();
+
+        if ($qr->estado === PagoQr::ESTADO_PAGADO) {
+            $this->qrPagado = true;
+            $this->qrIngresoId = $qr->ingreso_id;
+            $this->qrNumeroRecibo = $qr->ingreso?->numero_recibo;
+
+            if ($forzar) {
+                $this->dispatch('alerta', [
+                    'tipo' => 'success',
+                    'titulo' => '¡Pago confirmado!',
+                    'mensaje' => 'El pago fue acreditado. Recibo: ' . ($this->qrNumeroRecibo ?? 'generado'),
+                ]);
+            }
+            return;
+        }
+
+        if (!$forzar) {
+            return; // el polling en silencio no spamea diálogos
+        }
+
+        $mensajes = [
+            PagoQr::ESTADO_PENDIENTE => ['info', 'Aún no pagado', 'El banco reporta que el QR todavía no fue pagado.'],
+            PagoQr::ESTADO_DIVERGENTE => ['warning', 'Monto divergente', 'El banco reportó un monto distinto al del QR. Revísalo en Pagos QR.'],
+            PagoQr::ESTADO_EXPIRADO => ['warning', 'QR vencido', 'El QR venció sin recibir el pago. Genera uno nuevo.'],
+            PagoQr::ESTADO_CANCELADO => ['warning', 'QR cancelado', 'Este QR fue cancelado.'],
+        ];
+
+        [$tipo, $titulo, $mensaje] = $mensajes[$qr->estado] ?? ['info', 'Sin cambios', 'El estado del QR no ha cambiado.'];
+
+        $this->dispatch('alerta', ['tipo' => $tipo, 'titulo' => $titulo, 'mensaje' => $mensaje]);
+    }
+
+    /**
+     * Cancelar el QR activo y cerrar el modal.
+     */
+    public function cancelarQrCaja(): void
+    {
+        $qr = $this->qrActivo;
+
+        if ($qr && $qr->estaPendiente()) {
+            $this->serviceQr()->cancelar($qr);
+
+            $this->dispatch('alerta', [
+                'tipo' => 'success',
+                'titulo' => 'QR cancelado',
+                'mensaje' => 'El QR fue inhabilitado y nadie podrá pagarlo.',
+            ]);
+        }
+
+        $this->cerrarModalQr();
+    }
+
+    /**
+     * Cerrar el modal tras el éxito y limpiar el formulario para el siguiente pago.
+     */
+    public function cerrarModalQr(): void
+    {
+        $this->mostrarModalQr = false;
+        $this->qrActivoId = null;
+        $this->qrPagado = false;
+        $this->qrIngresoId = null;
+        $this->qrNumeroRecibo = null;
+    }
+
+    /**
+     * Éxito confirmado: limpiar el formulario (el ingreso ya fue creado por
+     * la acreditación automática) y cerrar el modal.
+     */
+    public function finalizarQrCaja(): void
+    {
+        if ($this->qrPagado) {
+            $this->limpiarFormulario();
+        }
+
+        $this->cerrarModalQr();
+    }
+
+    protected function serviceQr(): PagoQrService
+    {
+        return app(PagoQrService::class);
+    }
+
     public function updatedMetodoPago($value)
     {
         // Si es efectivo, limpiar referencia bancaria
@@ -870,6 +1157,15 @@ class IngresoForm extends Component
         } catch (\Illuminate\Validation\ValidationException $e) {
             // Dejar que Livewire maneje los errores de validación
             throw $e;
+        }
+
+        // [CAJA QR] Pago presencial en oficina: en CREACIÓN de expensas el
+        // método QR genera el QR bancario y lo verifica en vivo; el ingreso
+        // se crea solo cuando el banco confirma la acreditación (pipeline
+        // idempotente del portal). No pasa por el guardado manual.
+        if ($this->esCategoriaExpensas && !$this->ingreso_id && $this->metodo_pago === 'qr') {
+            $this->generarQrCaja();
+            return;
         }
 
         // Si es categoría expensas, validar que haya deudas seleccionadas
@@ -1111,6 +1407,10 @@ class IngresoForm extends Component
         $this->referencia_bancaria = '';
         $this->unidad_id = null;
         $this->observaciones = '';
+        $this->qrActivoId = null;
+        $this->qrPagado = false;
+        $this->qrIngresoId = null;
+        $this->qrNumeroRecibo = null;
         $this->limpiarBusqueda();
     }
 
