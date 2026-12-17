@@ -4,15 +4,24 @@ import './bootstrap';
 // inyectado por Livewire (trae $wire) + Alpine standalone para UI pura.
 // El experimento de bundlear livewire.esm rompió TODOS los wire: del panel
 // admin ($persist redefine + doble Livewire). NO re-bundlear Livewire aquí.
-import Alpine from 'alpinejs';
+//
+// [FIX 2026-12-17 — PUNTO 1 PLAN OPTIMIZACIÓN] Una sola instancia de Alpine.
+// Antes: importábamos alpinejs de npm + Alpine.start(), y luego livewire.js
+// (auto-inyectado) SOBREESCRIBÍA window.Alpine con su instancia bundled y
+// arrancaba la suya también → "Detected multiple instances of Alpine
+// running" → doble escaneo del DOM, morphs con carreras y clicks que no
+// respondían al primer intento.
+// Ahora: NO arrancamos Alpine propio. Livewire expone SU instancia en
+// window.Alpine antes de arrancarla; registramos el plugin collapse en
+// 'alpine:init' (dispara justo antes de inicializar los componentes).
 import Swal from 'sweetalert2';
 import collapse from '@alpinejs/collapse';
 
-window.Alpine = Alpine;
 window.Swal = Swal;
 
-Alpine.plugin(collapse);
-Alpine.start();
+document.addEventListener('alpine:init', () => {
+    window.Alpine.plugin(collapse);
+});
 
 // Escuchar alertas de Livewire (window.Livewire lo provee livewire.js inyectado;
 // livewire:init garantiza registrarlo cuando esté disponible)

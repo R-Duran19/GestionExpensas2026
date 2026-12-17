@@ -173,6 +173,12 @@ class ExpensaList extends Component
 
     /**
      * Obtener estadísticas del período
+     *
+     * [RENDIMIENTO] Cacheadas 120s: este computed corre en CADA render
+     * (filtros, acciones, polls) e incluye la carga de TODAS las expensas
+     * del período + agregados de saldos. Se invalida explícitamente en
+     * generar/recalcular/cerrar/reabrir; para pagos desde otros componentes
+     * el staleness máximo es 2 minutos.
      */
     #[Computed]
     public function estadisticas()
@@ -190,6 +196,17 @@ class ExpensaList extends Component
             ];
         }
 
+        return \Illuminate\Support\Facades\Cache::remember(
+            "expensas.stats.{$this->periodoId}",
+            now()->addSeconds(120),
+            function () {
+                return $this->calcularEstadisticas();
+            }
+        );
+    }
+
+    protected function calcularEstadisticas(): array
+    {
         // Contar unidades activas
         $totalUnidades = Unidad::activos()->count();
 
@@ -226,6 +243,16 @@ class ExpensaList extends Component
             'monto_pagado' => $montoPagado,
             'saldo_a_favor' => $saldoAFavor,
         ];
+    }
+
+    /**
+     * [RENDIMIENTO] Invalidar el cache de estadísticas del período activo
+     */
+    public function invalidarCacheEstadisticas(): void
+    {
+        if ($this->periodoId) {
+            \Illuminate\Support\Facades\Cache::forget("expensas.stats.{$this->periodoId}");
+        }
     }
 
     /**
@@ -275,6 +302,8 @@ class ExpensaList extends Component
                 $this->periodoId,
                 $unidad
             );
+
+            $this->invalidarCacheEstadisticas();
 
             $this->dispatch('alerta', [
                 'tipo' => 'success',
@@ -375,6 +404,7 @@ class ExpensaList extends Component
         $this->generando = false;
 
         app(\App\Services\ReporteService::class)->invalidarCacheReportes();
+        $this->invalidarCacheEstadisticas();
 
         $esRecalculo = $this->operacionLote === 'recalculo';
 
@@ -415,6 +445,7 @@ class ExpensaList extends Component
             }
 
             $this->expensaService->cerrarPeriodo($this->periodoId, $motivo ?: null);
+            $this->invalidarCacheEstadisticas();
 
             $this->dispatch('alerta', [
                 'tipo' => 'success',
@@ -443,6 +474,7 @@ class ExpensaList extends Component
             }
 
             $this->expensaService->reabrirPeriodo($this->periodoId, $motivo ?: null);
+            $this->invalidarCacheEstadisticas();
 
             $this->dispatch('alerta', [
                 'tipo' => 'success',
@@ -763,6 +795,7 @@ class ExpensaList extends Component
                 'mensaje' => $e->getMessage(),
             ]);
         } finally {
+            $this->invalidarCacheEstadisticas();
             $this->propietarioIdRegenerando = null;
             $this->generando = false;
         }
