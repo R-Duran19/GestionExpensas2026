@@ -341,6 +341,7 @@ Route::middleware(['auth', 'admin'])->group(function () {
     Route::prefix('reportes')->name('reportes.')->group(function () {
         Route::get('/', \App\Livewire\Reportes\ReporteGeneral::class)->name('index');
         Route::get('/exportar-excel', [ReporteExcelController::class, 'exportar'])->name('exportar.excel');
+        Route::get('/exportar-pdf', [ReporteExcelController::class, 'exportarPdf'])->name('exportar.pdf');
     });
 
     /*

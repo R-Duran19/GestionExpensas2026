@@ -240,9 +240,13 @@ class ReporteGeneralHorizontalExport implements FromCollection, WithHeadings, Wi
         }
 
         // Ancho para columnas de períodos y totales
-        $lastColumn = $this->numberToLetter($numColumnas);
-        foreach (range('B', $lastColumn) as $col) {
-            $sheet->getColumnDimension($col)->setWidth(14);
+        // [FIX] range('B', 'AA') no es válido en PHP 8 ('AA' no es un solo
+        // byte): iterar por índice numérico con numberToLetter(). Con muchos
+        // períodos la última columna supera la 'Z' (ej. 'AE') y lanzaba 500.
+        if ($numColumnas >= 2) {
+            for ($i = 2; $i <= $numColumnas; $i++) {
+                $sheet->getColumnDimension($this->numberToLetter($i))->setWidth(14);
+            }
         }
 
         return $styles;

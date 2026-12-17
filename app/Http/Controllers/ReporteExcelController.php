@@ -65,6 +65,55 @@ class ReporteExcelController extends Controller
     }
 
     /**
+     * Exportar reporte a PDF (mismos filtros y datos que el Excel).
+     * DomPDF no soporta flex/grid: la vista usa solo tablas (letter landscape).
+     * Stream inline => abre en pestaña nueva y el admin decide imprimir/descargar.
+     *
+     * @param Request $request
+     * @return \Illuminate\Http\Response
+     */
+    public function exportarPdf(Request $request)
+    {
+        // Obtener parámetros (IGUAL que exportar())
+        $vista = $request->get('vista', 'resumido');
+        $tipoUnidad = $request->get('tipo_unidad', 'todos');
+        $periodoId = $request->get('periodo_id', 'todos');
+        $unidadId = $request->get('unidad_id', 'todas');
+        $agrupacion = $request->get('agrupacion', 'periodo');
+        $filtroAño = $request->get('filtro_año', null);
+        $concepto = $request->get('concepto', 'ambos');
+
+        $filtros = [
+            'tipo_unidad' => $tipoUnidad,
+            'periodo_id' => $periodoId,
+            'unidad_id' => $unidadId,
+        ];
+
+        $agruparPorPeriodo = $agrupacion === 'periodo';
+
+        $datosReporte = $this->reporteService->generarReporteConsolidado($filtros, $agruparPorPeriodo);
+        $datosOriginales = $this->reporteService->aplicarConcepto($datosReporte[$vista], $concepto);
+
+        $datosHorizontales = $vista === 'resumido'
+            ? $this->reporteService->transformarResumidoAHorizontal($datosOriginales, $filtroAño)
+            : $this->reporteService->transformarDetalladoAHorizontal($datosOriginales, $filtroAño);
+
+        $nombreArchivo = str_replace('.xlsx', '.pdf', $this->generarNombreArchivo($vista, $filtros));
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('reportes.pdf.general', [
+            'datosHorizontales' => $datosHorizontales,
+            'vista' => $vista,
+            'concepto' => $concepto,
+            'esAmbos' => $concepto === 'ambos',
+            'agrupacion' => $agrupacion,
+            'filtros' => $filtros,
+            'fechaGeneracion' => now()->format('d/m/Y H:i'),
+        ])->setPaper('letter', 'landscape');
+
+        return $pdf->stream($nombreArchivo);
+    }
+
+    /**
      * Generar nombre de archivo para el Excel
      */
     protected function generarNombreArchivo(string $vista, array $filtros): string

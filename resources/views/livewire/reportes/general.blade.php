@@ -33,13 +33,25 @@
                 </button>
             </form>
 
-            <button wire:click="exportarPDF"
-                    class="inline-flex items-center px-4 py-2 bg-red-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-red-700 active:bg-red-900 focus:outline-none focus:border-red-900 focus:ring ring-red-300 disabled:opacity-25 transition ease-in-out duration-150">
-                <svg class="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                </svg>
-                PDF
-            </button>
+            {{-- Formulario para exportar PDF (mismos filtros; stream inline
+                en pestaña nueva: el admin decide imprimir o descargar) --}}
+            <form method="GET" action="{{ route('reportes.exportar.pdf') }}" target="_blank" class="inline">
+                <input type="hidden" name="vista" value="{{ $vista === 'resumida' ? 'resumido' : 'detallado' }}">
+                <input type="hidden" name="tipo_unidad" value="{{ $filtroTipoUnidad }}">
+                <input type="hidden" name="periodo_id" value="{{ $filtroPeriodo }}">
+                <input type="hidden" name="unidad_id" value="{{ $filtroUnidad }}">
+                <input type="hidden" name="agrupacion" value="{{ $agrupacion }}">
+                <input type="hidden" name="filtro_año" value="{{ $filtroAño }}">
+                <input type="hidden" name="concepto" value="{{ $concepto }}">
+
+                <button type="submit"
+                        class="inline-flex items-center px-4 py-2 bg-red-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-red-700 active:bg-red-900 focus:outline-none focus:border-red-900 focus:ring ring-red-300 disabled:opacity-25 transition ease-in-out duration-150">
+                    <svg class="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                    </svg>
+                    PDF
+                </button>
+            </form>
         </div>
     </div>
 

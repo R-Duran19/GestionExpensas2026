@@ -179,29 +179,12 @@ class ReporteGeneral extends Component
 
     /**
      * Exportar a PDF
+     * Nota: obsoleto — la exportación ahora se hace desde el formulario HTML
+     * (GET /reportes/exportar-pdf, abre en pestaña nueva)
      */
     public function exportarPDF()
     {
-        $vista = $this->vista === 'resumida' ? 'resumido' : 'detallado';
-
-        if (!$this->datosReporte || empty($this->datosReporte[$vista])) {
-            $this->dispatch('notify', message: 'No hay datos para exportar', type: 'warning');
-            return;
-        }
-
-        try {
-            $response = $this->reporteService->exportarPDF($this->datosReporte[$vista], $vista);
-
-            $this->dispatch('notify',
-                message: 'Exportación a PDF implementada (ver consola)',
-                type: 'success'
-            );
-        } catch (\Exception $e) {
-            $this->dispatch('notify',
-                message: 'Error al exportar: ' . $e->getMessage(),
-                type: 'error'
-            );
-        }
+        $this->dispatch('notify', message: 'Use el botón PDF de la interfaz', type: 'info');
     }
 
     /**
