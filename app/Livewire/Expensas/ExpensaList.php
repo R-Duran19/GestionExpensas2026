@@ -242,8 +242,10 @@ class ExpensaList extends Component
             // Preparar: valida período abierto + factores, lista unidades
             $this->loteIdsPendientes = $this->expensaService->prepararCalculoExpensas($this->periodoId);
 
+            // [UX] NO procesar el primer lote aquí: al devolver el render YA,
+            // el modal de progreso aparece al instante y el wire:poll empieza
+            // a procesar los lotes (~500ms después)
             $this->iniciarProgresoLote('calculo');
-            $this->procesarSiguienteLote();
         } catch (\Exception $e) {
             $this->generando = false;
             $this->dispatch('alerta', [
@@ -306,8 +308,8 @@ class ExpensaList extends Component
             // Preparar: valida estado + pagos registrados, borra expensas del período
             $this->loteIdsPendientes = $this->expensaService->prepararRecalculoExpensas($this->periodoId);
 
+            // [UX] Modal instantáneo; el wire:poll procesa los lotes
             $this->iniciarProgresoLote('recalculo');
-            $this->procesarSiguienteLote();
         } catch (\Exception $e) {
             $this->generando = false;
             $this->dispatch('alerta', [

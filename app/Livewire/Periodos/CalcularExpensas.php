@@ -102,8 +102,19 @@ class CalcularExpensas extends Component
             // Preparar: validar período y factores, listar unidades
             $this->unidadIdsPendientes = $this->expensaService->prepararCalculoExpensas($this->periodoId);
 
+            // Guard: sin unidades activas no hay nada que procesar (evita
+            // un modal trabado en 0% esperando el poll)
+            if (empty($this->unidadIdsPendientes)) {
+                $this->dispatch('alerta',
+                    tipo: 'warning',
+                    titulo: 'Nada que calcular',
+                    mensaje: 'No hay unidades activas para calcular.',
+                );
+                return;
+            }
+
             $this->iniciarProgreso('calculo');
-            $this->procesarSiguienteLote();
+            // [UX] Modal instantáneo: el wire:poll procesa los lotes (~500ms)
         } catch (\Exception $e) {
             $this->calculando = false;
             Log::error('Error preparando cálculo de expensas', [
@@ -128,8 +139,18 @@ class CalcularExpensas extends Component
         try {
             $this->unidadIdsPendientes = $this->expensaService->prepararRecalculoExpensas($this->periodoId);
 
+            // Guard: sin unidades activas no hay nada que procesar
+            if (empty($this->unidadIdsPendientes)) {
+                $this->dispatch('alerta',
+                    tipo: 'warning',
+                    titulo: 'Nada que recalcular',
+                    mensaje: 'No hay unidades activas para recalcular.',
+                );
+                return;
+            }
+
             $this->iniciarProgreso('recalculo');
-            $this->procesarSiguienteLote();
+            // [UX] Modal instantáneo: el wire:poll procesa los lotes (~500ms)
         } catch (\Exception $e) {
             $this->calculando = false;
             Log::error('Error preparando recálculo de expensas', [
