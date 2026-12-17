@@ -98,22 +98,27 @@ poll — el modal muestra el estado y cierra con el total real (~1-2s totales).
 agua con/sin lectura, pagos parciales en regeneración, saldos a favor) +
 suite completa verde: **132 tests / 379 aserciones**.
 
-## Punto 4 — Reducir payloads de Livewire ⬜ PENDIENTE
+## Punto 4 — Reducir payloads de Livewire ⬜ DEFERIDO (hallazgo técnico)
 
-**Problema:** arrays públicos enormes (`IngresoForm::$deudasPendientes`,
-cientos de filas × 12 campos) se serializan en CADA petición/respuesta
-(payloads de cientos de KB → cada click viaja lento).
+**Hallazgo (2026-12-17):** el atributo `#[Session]` de Livewire v3 en esta
+versión (`SupportSession/BaseSession.php`) SOLO persiste la propiedad en
+sesión entre recargas completas (`mount` lee / `dehydrate` escribe sesión) —
+**NO excluye la propiedad del payload JSON** de cada petición. No sirve para
+el objetivo de este punto.
 
-**Solución:** atributo `#[Session]` de Livewire v3 (disponible en esta
-versión: `vendor/livewire/livewire/src/Attributes/Session.php`) sobre los
-arrays grandes — viven en sesión server-side, las bindings `wire:model`
-siguen funcionando, el payload viaja liviano.
+**Problema real (sin resolver):** `IngresoForm::$deudasPendientes` (cientos
+de filas × ~12 campos) viaja en el payload de cada interacción del
+formulario de pagos.
 
-**Riesgo:** medio — estado entre pestañas compartido vía sesión; revisar
-que `IngresoForm` no dependa de dos instancias simultáneas.
+**Solución real (deferida — refactor medio/alto):** mover la selección de
+deudas a un componente cliente (Alpine `x-data` con seed JSON, igual que
+hace `PagarExpensas` del portal con `seleccion.distribucion`): el servidor
+renderiza las filas, el cliente acumula la selección y solo envía la
+distribución final. Elimina el payload del array completo.
 
-**Archivos:** `app/Livewire/Caja/Ingresos/IngresoForm.php` (primero),
-evaluar otros tras medir.
+**Decisión:** deferido hasta después de la presentación — no se toca el
+formulario de pagos sin pruebas exhaustivas de flujo completo (pago,
+imputación, saldos).
 
 ---
 
