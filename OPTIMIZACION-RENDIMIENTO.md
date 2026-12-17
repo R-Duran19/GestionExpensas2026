@@ -1,7 +1,7 @@
 # Plan de Optimización de Rendimiento — GestionExpensas2026
 
-> Creado: 2026-12-17 · Estado: **EN PROGRESO**
-> Orden acordado: **1 → 2 → 3 → 5 → 6 → 4**
+> Creado: 2026-12-17 · Estado: **PUNTOS 1, 2, 3, 5 Y 6 COMPLETADOS — PENDIENTE DEPLOY · PUNTO 4 PENDIENTE**
+> Orden acordado: **1 → 2 → 3 → 5 → 6 → 4** · ⚠️ Los puntos 5 y 6 están en LOCAL, sin deployar (freeze de producción por presentación)
 
 ## Contexto
 
@@ -60,42 +60,45 @@ staleness máximo es 2 minutos.
 
 **Archivos:** `app/Livewire/Expensas/ExpensaList.php`.
 
-## Punto 5 — Verificar opcache + optimize en producción ⬜
+## Punto 5 — Verificar opcache + optimize en producción ✅ VERIFICADO (sin cambios)
 
-**Checklist:**
-- [ ] `php -i` del contenedor: `opcache.enable=1`, `validate_timestamps=0`,
-      `memory_consumption>=128`
-- [ ] Entrypoint ejecuta `php artisan optimize` (config:cache + route:cache +
-      view:cache) — verificar que view:cache no cachea blades viejos tras
-      rebuild (el rebuild copia el código nuevo ANTES del optimize del
-      entrypoint, OK)
-- [ ] `APP_DEBUG=false` y `LOG_LEVEL` adecuado en producción
+**Resultado del chequeo en el contenedor (2026-12-17):**
+- [x] `opcache.enable=On`, `validate_timestamps=Off`, `memory_consumption=256`,
+      `max_accelerated_files=20000` — óptimo
+- [x] Config/Routes/Views **CACHED** (el entrypoint ejecuta `artisan optimize`)
+- [x] `APP_DEBUG=false`
+- No se requirió ningún cambio; se mantiene como verificación periódica.
 
-**Archivos:** `Dockerfile`, `docker/entrypoint.sh` (o equivalente).
+## Punto 6 — Generación set-based (Fase 3) ✅ COMPLETADO EN LOCAL (sin deploy)
 
-## Punto 6 — Generación set-based (Fase 3) ⬜
+**Resultado medido (329 unidades, 12 meses de historia, BD local):**
 
-**Objetivo:** 329 unidades en <5s (vs ~30s actuales).
+| Camino | Tiempo | Queries |
+|---|---|---|
+| Por lotes (25) | 4659 ms | 2648 |
+| **Set-based** | **315 ms** | **10** |
 
-**Diseño:**
-1. INSERT ... SELECT crea las expensas base de TODAS las unidades activas
-   sin expensa en el período (m² × `factor_prorrateo`; agua = consumo ×
-   factor según categoría, LEFT JOIN lecturas) — 1 query.
-2. UPDATE ... JOIN recalcula montos de expensas YA existentes, con
-   pendientes recomputados desde `ingreso_detalles` (agregado LEFT JOIN) —
-   1-2 queries.
-3. El flujo unitario completo (`generarExpensaUnidad`) SOLO para unidades
-   con saldos a favor disponibles > 0 (minoría): consumo de saldos contra
-   deuda histórica + pago automático de la nueva expensa.
-4. Paridad garantizada por tests: mismos datos por ambos caminos => filas
-   idénticas (tests `ExpensaLotesTest` extendidos).
+**14.8x más rápido · Paridad de filas IDÉNTICA verificada por test.**
 
-**Riesgo:** ALTO — toca la lógica de negocio. No desplegar sin tests de
-paridad verdes + smoke test en producción con un período de prueba.
+**Implementación (`ExpensaService::generarExpensasSetBased`):**
+1. INSERT ... SELECT: expensa base de unidades activas sin expensa
+   (factor de prorrateo vigente por categoría resuelto en SQL con COALESCE +
+   fallback 2.1/3.5; agua = consumo × factor del período).
+2. UPDATE ... JOIN para expensas existentes (montos solo de unidades activas)
+   + pendientes recomputados desde `ingreso_detalles` en un agregado.
+3. Flujo unitario completo solo para unidades con saldo a favor disponible
+   (consumo + pago automático de la nueva expensa).
+4. Conteo honesto de exitosas: unidades activas con expensa tras el proceso.
 
-**Archivos:** `app/Services/ExpensaService.php`, tests.
+**Integración:** `procesarSiguienteLote()` de `ExpensaList` y
+`Periodos\CalcularExpensas` ejecuta la pasada set-based en el primer tick del
+poll — el modal muestra el estado y cierra con el total real (~1-2s totales).
 
-## Punto 4 — Reducir payloads de Livewire ⬜
+**Tests:** 4 nuevos en `ExpensaLotesTest` (paridad filas lotes vs set-based,
+agua con/sin lectura, pagos parciales en regeneración, saldos a favor) +
+suite completa verde: **132 tests / 379 aserciones**.
+
+## Punto 4 — Reducir payloads de Livewire ⬜ PENDIENTE
 
 **Problema:** arrays públicos enormes (`IngresoForm::$deudasPendientes`,
 cientos de filas × 12 campos) se serializan en CADA petición/respuesta

@@ -182,49 +182,33 @@ class CalcularExpensas extends Component
     }
 
     /**
-     * [PROGRESO] Procesar el siguiente lote de unidades (invocado por el
-     * wire:poll mientras calculando=true). Actualiza la barra en vivo.
+     * [FASE 3 — SET-BASED] Procesar el cálculo (invocado por wire:poll
+     * mientras calculando). Una sola pasada SQL para todas las unidades.
      */
     public function procesarSiguienteLote(): void
     {
-        if (!$this->calculando || empty($this->unidadIdsPendientes)) {
+        if (!$this->calculando) {
             return;
         }
 
-        $lote = array_splice($this->unidadIdsPendientes, 0, self::TAMANO_LOTE);
-
         try {
-            $resultado = $this->expensaService->generarExpensasLote($this->periodoId, $lote);
-
-            $this->progresoExitosas += $resultado['exitosas'];
-            $this->erroresAcumulados = array_merge($this->erroresAcumulados, $resultado['errores']);
-
-            // Guardar hasta 10 detalles para el resumen final
-            $faltantes = max(0, 10 - count($this->detallesAcumulados));
-            if ($faltantes > 0) {
-                $this->detallesAcumulados = array_merge(
-                    $this->detallesAcumulados,
-                    array_slice($resultado['detalles'], 0, $faltantes)
-                );
-            }
+            $resultado = $this->expensaService->generarExpensasSetBased($this->periodoId);
+            $this->progresoExitosas = $resultado['exitosas'];
+            $this->erroresAcumulados = $resultado['errores'];
         } catch (\Exception $e) {
-            // El lote entero falló (transacción revertida): no detener el resto
-            Log::error('Lote de expensas falló', [
+            Log::error('Cálculo set-based falló', [
                 'periodo_id' => $this->periodoId,
-                'unidades' => $lote,
                 'error' => $e->getMessage(),
             ]);
             $this->erroresAcumulados[] = [
-                'unidad' => 'Lote (' . count($lote) . ' unidades)',
+                'unidad' => 'Cálculo',
                 'error' => $e->getMessage(),
             ];
         }
 
-        $this->progresoProcesadas += count($lote);
-
-        if (empty($this->unidadIdsPendientes)) {
-            $this->finalizarCalculo();
-        }
+        $this->progresoProcesadas = $this->progresoTotal;
+        $this->unidadIdsPendientes = [];
+        $this->finalizarCalculo();
     }
 
     /**

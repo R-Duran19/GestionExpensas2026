@@ -366,37 +366,34 @@ class ExpensaList extends Component
     }
 
     /**
-     * Procesar el siguiente lote (invocado por wire:poll mientras generando)
+     * Procesar el cálculo (invocado por wire:poll mientras generando).
+     * [FASE 3 — SET-BASED] Una sola pasada SQL para todas las unidades
+     * (el modal muestra "0 de N" ~1-2s y cierra con el total real).
      */
     public function procesarSiguienteLote(): void
     {
-        if (!$this->generando || empty($this->loteIdsPendientes)) {
+        if (!$this->generando) {
             return;
         }
 
-        $lote = array_splice($this->loteIdsPendientes, 0, self::TAMANO_LOTE);
-
         try {
-            $resultado = $this->expensaService->generarExpensasLote($this->periodoId, $lote);
-            $this->progresoExitosas += $resultado['exitosas'];
-            $this->erroresAcumulados = array_merge($this->erroresAcumulados, $resultado['errores']);
+            $resultado = $this->expensaService->generarExpensasSetBased($this->periodoId);
+            $this->progresoExitosas = $resultado['exitosas'];
+            $this->erroresAcumulados = $resultado['errores'];
         } catch (\Exception $e) {
-            Log::warning('Lote de expensas falló (lista)', [
+            Log::error('Cálculo set-based falló (lista)', [
                 'periodo_id' => $this->periodoId,
-                'unidades' => $lote,
                 'error' => $e->getMessage(),
             ]);
             $this->erroresAcumulados[] = [
-                'unidad' => 'Lote (' . count($lote) . ' unidades)',
+                'unidad' => 'Cálculo',
                 'error' => $e->getMessage(),
             ];
         }
 
-        $this->progresoProcesadas += count($lote);
-
-        if (empty($this->loteIdsPendientes)) {
-            $this->finalizarGeneracionLote();
-        }
+        $this->progresoProcesadas = $this->progresoTotal;
+        $this->loteIdsPendientes = [];
+        $this->finalizarGeneracionLote();
     }
 
     protected function finalizarGeneracionLote(): void

@@ -570,6 +570,171 @@ class ExpensaService
     }
 
     /**
+     * [FASE 3 — SET-BASED] Generar/regenerar el período COMPLETO en pocas
+     * queries SQL (vs. el flujo por lotes de ~8 queries/unidad).
+     *
+     * 1) INSERT ... SELECT: expensa base de cada unidad activa SIN expensa en
+     *    el período (m² × factor_prorrateo; agua = consumo × factor según
+     *    categoría). Todo nace pendiente.
+     * 2) UPDATE ... JOIN: expensas YA existentes (regeneración) — montos de
+     *    emisión recalculados solo de unidades activas; los pendientes se
+     *    recomputan desde los pagos reales (ingreso_detalles), igual que el
+     *    flujo unitario.
+     * 3) Flujo unitario completo SOLO para unidades con saldo a favor
+     *    disponible (minoría): consumo de saldos contra deuda histórica +
+     *    pago automático de la nueva expensa vía ingreso_detalles.
+     *
+     * El redondeo SQL FLOOR(x + 0.5) replica exactamente ExpensaService::redondear()
+     * (floor si decimal < 0.5, ceil si >= 0.5, para montos no negativos).
+     *
+     * @return array{exitosas: int, errores: array, detalles: array}
+     */
+    public function generarExpensasSetBased(int $periodoId): array
+    {
+        $periodo = $this->periodoMemo($periodoId);
+
+        // Validaciones idénticas a prepararCalculoExpensas
+        if ($periodo->estado !== 'abierto') {
+            throw new \Exception("El período debe estar abierto para calcular expensas");
+        }
+
+        if (is_null($periodo->factor_domiciliario) || is_null($periodo->factor_comercial)) {
+            throw new \Exception("El período {$periodo->nombre_periodo} no tiene los factores de agua calculados. Debe calcular los factores antes de generar las expensas.");
+        }
+
+        $now = now();
+        $errores = [];
+
+        // Expresiones de montos (compartidas INSERT/UPDATE).
+        // El factor de prorrateo replica Unidad::getFactorProrrateoAttribute():
+        // factor vigente por categoría (factor_prorrateo activo más reciente,
+        // vigencia_desde <= NOW) con fallback 2.1/3.5 por compatibilidad.
+        // Los factores del período van interpolados (floats del cast decimal).
+        $fd = (float) $periodo->factor_domiciliario;
+        $fc = (float) $periodo->factor_comercial;
+        $sqlFactor = "COALESCE(
+            (SELECT f.factor FROM factor_prorrateo f
+             WHERE f.categoria = u.categoria_unidad AND f.activo = 1
+               AND f.vigencia_desde <= NOW()
+             ORDER BY f.vigencia_desde DESC LIMIT 1),
+            CASE WHEN u.categoria_unidad = 'domiciliaria' THEN 2.1 ELSE 3.5 END
+        )";
+        $sqlMontoExpensa = "FLOOR(u.metros_cuadrados * {$sqlFactor} + 0.5)";
+        $sqlMontoAgua = "CASE WHEN u.tiene_medidor = 1 AND lm.consumo_m3 IS NOT NULL
+            THEN FLOOR(lm.consumo_m3 * (CASE WHEN u.categoria_unidad = 'domiciliaria' THEN {$fd} ELSE {$fc} END) + 0.5)
+            ELSE 0 END";
+
+        $resultado = DB::transaction(function () use ($periodoId, $periodo, $now, $sqlMontoExpensa, $sqlMontoAgua, &$errores) {
+            // 1) INSERT de unidades activas sin expensa en el período
+            $insertados = DB::affectingStatement(
+                "INSERT INTO expensas
+                    (periodo_id, unidad_id, monto_expensa, monto_agua, monto_total,
+                     expensa_pendiente, agua_pendiente, periodo_cerrado, created_at, updated_at)
+                SELECT
+                    ?, u.id,
+                    {$sqlMontoExpensa},
+                    {$sqlMontoAgua},
+                    {$sqlMontoExpensa} + {$sqlMontoAgua},
+                    {$sqlMontoExpensa},
+                    {$sqlMontoAgua},
+                    0, ?, ?
+                FROM unidades u
+                LEFT JOIN lecturas_medidor lm
+                    ON lm.unidad_id = u.id AND lm.periodo_id = ?
+                WHERE u.activo = 1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM expensas e
+                      WHERE e.periodo_id = ? AND e.unidad_id = u.id
+                  )",
+                [$periodoId, $now, $now, $periodoId, $periodoId]
+            );
+
+            // 2) UPDATE de expensas ya existentes (regeneración): montos de
+            //    emisión solo de unidades ACTIVAS (las de inactivas quedan intactas)
+            $actualizados = DB::affectingStatement(
+                "UPDATE expensas e
+                INNER JOIN unidades u ON u.id = e.unidad_id AND u.activo = 1
+                LEFT JOIN lecturas_medidor lm
+                    ON lm.unidad_id = e.unidad_id AND lm.periodo_id = ?
+                SET e.monto_expensa = {$sqlMontoExpensa},
+                    e.monto_agua = {$sqlMontoAgua},
+                    e.monto_total = {$sqlMontoExpensa} + {$sqlMontoAgua},
+                    e.updated_at = ?
+                WHERE e.periodo_id = ?",
+                [$periodoId, $now, $periodoId]
+            );
+
+            // 2b) Pendientes recomputados desde los pagos reales (igual que el
+            //     flujo unitario: max(0, emisión - aplicado))
+            DB::statement(
+                "UPDATE expensas e
+                LEFT JOIN (
+                    SELECT d.expensa_id,
+                           COALESCE(SUM(d.monto_expensa_aplicado), 0) AS pe,
+                           COALESCE(SUM(d.monto_agua_aplicado), 0) AS pa
+                    FROM ingreso_detalles d
+                    GROUP BY d.expensa_id
+                ) pg ON pg.expensa_id = e.id
+                SET e.expensa_pendiente = GREATEST(0, e.monto_expensa - COALESCE(pg.pe, 0)),
+                    e.agua_pendiente = GREATEST(0, e.monto_agua - COALESCE(pg.pa, 0)),
+                    e.updated_at = ?
+                WHERE e.periodo_id = ?",
+                [$now, $periodoId]
+            );
+
+            // 3) Flujo unitario SOLO para unidades activas con saldo a favor
+            //    disponible (consumo de saldos + pago automático de la expensa)
+            $unidadesConSaldo = SaldoAFavor::query()
+                ->join('unidades', 'unidades.id', '=', 'saldos_a_favor.unidad_id')
+                ->whereIn('saldos_a_favor.estado', ['disponible', 'parcialmente_consumido'])
+                ->where('saldos_a_favor.monto_saldo', '>', 0)
+                ->where('unidades.activo', 1)
+                ->distinct()
+                ->pluck('saldos_a_favor.unidad_id');
+
+            foreach ($unidadesConSaldo as $unidadId) {
+                try {
+                    $unidad = Unidad::find($unidadId);
+                    if ($unidad) {
+                        $this->generarExpensaUnidad($periodoId, $unidad);
+                    }
+                } catch (\Exception $e) {
+                    $errores[] = [
+                        'unidad' => ($unidad?->nombre_completo) ?? "Unidad #{$unidadId}",
+                        'error' => $e->getMessage(),
+                    ];
+                }
+            }
+
+            return ['insertados' => $insertados, 'actualizados' => $actualizados];
+        });
+
+        // [CONTEO REAL] El UPDATE puede reportar 0 filas afectadas si los
+        // montos ya eran idénticos; el número honesto de "exitosas" es
+        // unidades activas CON expensa en el período tras el proceso.
+        $exitosas = Expensa::where('periodo_id', $periodoId)
+            ->whereIn('unidad_id', Unidad::activos()->select('id'))
+            ->count();
+
+        $this->invalidarCacheReportes();
+
+        Log::info('Expensas generadas (set-based)', [
+            'periodo_id' => $periodoId,
+            'usuario' => auth()->user()?->id,
+            'exitosas' => $exitosas,
+            'insertadas' => $resultado['insertados'],
+            'actualizadas' => $resultado['actualizados'],
+            'errores' => count($errores),
+        ]);
+
+        return [
+            'exitosas' => $exitosas,
+            'errores' => $errores,
+            'detalles' => [],
+        ];
+    }
+
+    /**
      * Cerrar un período (hace inmutables los montos de emisión)
      *
      * @param int $periodoId

@@ -215,4 +215,183 @@ class ExpensaLotesTest extends TestCase
 
         $this->service->prepararRecalculoExpensas($this->periodo->id);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | [FASE 3 — SET-BASED] Paridad y reglas del cálculo en una sola pasada SQL
+    |--------------------------------------------------------------------------
+    */
+
+    /** Snapshot comparable de las expensas del período */
+    protected function snapshotExpensas(): array
+    {
+        return Expensa::where('periodo_id', $this->periodo->id)
+            ->orderBy('unidad_id')
+            ->get([
+                'unidad_id', 'monto_expensa', 'monto_agua', 'monto_total',
+                'expensa_pendiente', 'agua_pendiente', 'periodo_cerrado',
+            ])
+            ->toArray();
+    }
+
+    public function test_set_based_parity_con_flujo_por_lotes(): void
+    {
+        $ids = $this->service->prepararCalculoExpensas($this->periodo->id);
+
+        // Camino A: set-based
+        $setBased = $this->service->generarExpensasSetBased($this->periodo->id);
+        $this->assertEquals(3, $setBased['exitosas']);
+        $snapshotA = $this->snapshotExpensas();
+
+        // Camino B: flujo por lotes (tras regenerar)
+        $this->service->prepararRecalculoExpensas($this->periodo->id);
+        foreach (array_chunk($ids, 25) as $lote) {
+            $this->service->generarExpensasLote($this->periodo->id, $lote);
+        }
+        $snapshotB = $this->snapshotExpensas();
+
+        $this->assertEquals($snapshotB, $snapshotA);
+    }
+
+    public function test_set_based_monto_agua_con_lectura_y_medidor(): void
+    {
+        $lector = User::factory()->create();
+
+        // Unidad con medidor: 50 m³ × factor domiciliario 2.0 = 100 Bs de agua
+        $unidadMedidor = Unidad::create([
+            'codigo' => 'DEP-LOTE-MED',
+            'tipo_unidad' => 'departamento',
+            'piso' => 5,
+            'metros_cuadrados' => 100,
+            'categoria_unidad' => 'domiciliaria',
+            'tiene_medidor' => true,
+            'activo' => true,
+        ]);
+        $unidadMedidor->propietarios()->attach($this->unidades[0]->propietarios->first()->id, [
+            'fecha_inicio' => now()->subYear(),
+            'es_propietario_actual' => true,
+        ]);
+        \App\Models\LecturaMedidor::create([
+            'periodo_id' => $this->periodo->id,
+            'unidad_id' => $unidadMedidor->id,
+            'lectura_anterior' => 100,
+            'lectura_actual' => 150,
+            'consumo_m3' => 50,
+            'registrado_por' => $lector->id,
+        ]);
+
+        // Unidad con medidor pero SIN lectura => agua 0
+        $unidadSinLectura = Unidad::create([
+            'codigo' => 'DEP-LOTE-MED2',
+            'tipo_unidad' => 'departamento',
+            'piso' => 6,
+            'metros_cuadrados' => 100,
+            'categoria_unidad' => 'domiciliaria',
+            'tiene_medidor' => true,
+            'activo' => true,
+        ]);
+        $unidadSinLectura->propietarios()->attach($this->unidades[0]->propietarios->first()->id, [
+            'fecha_inicio' => now()->subYear(),
+            'es_propietario_actual' => true,
+        ]);
+
+        $this->service->generarExpensasSetBased($this->periodo->id);
+
+        $conAgua = Expensa::where('unidad_id', $unidadMedidor->id)->first();
+        $this->assertEquals(200.0, (float) $conAgua->monto_expensa); // 100 m² × 2.0
+        $this->assertEquals(100.0, (float) $conAgua->monto_agua);    // 50 m³ × 2.0
+        $this->assertEquals(300.0, (float) $conAgua->monto_total);
+        $this->assertEquals(300.0, (float) $conAgua->expensa_pendiente + (float) $conAgua->agua_pendiente);
+
+        $sinAgua = Expensa::where('unidad_id', $unidadSinLectura->id)->first();
+        $this->assertEquals(0.0, (float) $sinAgua->monto_agua);
+        $this->assertEquals(200.0, (float) $sinAgua->monto_total);
+    }
+
+    public function test_set_based_respeta_pagos_parciales_en_regeneracion(): void
+    {
+        // Expensa YA existente con pago parcial registrado
+        $this->service->generarExpensasLote($this->periodo->id, [$this->unidades[0]->id]);
+        $expensa = Expensa::where('periodo_id', $this->periodo->id)->first();
+
+        $categoria = CategoriaIngreso::create([
+            'nombre' => 'Expensas Parcial', 'color' => '#10B981', 'descripcion' => '', 'icono' => 'dollar-sign',
+            'creado_por' => User::factory()->create()->id,
+        ]);
+        $ingreso = Ingreso::create([
+            'numero_recibo' => 'REC-TEST-2',
+            'fecha' => now()->toDateString(),
+            'categoria_ingreso_id' => $categoria->id,
+            'tipo_ingreso' => 'expensa',
+            'importe' => 50,
+            'monto_total' => 50,
+            'metodo_pago' => 'efectivo',
+            'creado_por' => User::factory()->create()->id,
+        ]);
+        IngresoDetalle::create([
+            'ingreso_id' => $ingreso->id,
+            'expensa_id' => $expensa->id,
+            'concepto' => 'expensa',
+            'monto_aplicado' => 50,
+            'monto_expensa_aplicado' => 50,
+            'monto_agua_aplicado' => 0,
+        ]);
+
+        // Recalcular NO puede usar prepararRecalculo (hay pagos): el UPDATE
+        // del set-based regenera montos SIN borrar la expensa
+        $resultado = $this->service->generarExpensasSetBased($this->periodo->id);
+
+        // La unidad de la expensa existente va por el camino UPDATE
+        $this->assertEquals(3, $resultado['exitosas']);
+
+        $expensa->refresh();
+        $this->assertEquals(200.0, (float) $expensa->monto_expensa);
+        $this->assertEquals(150.0, (float) $expensa->expensa_pendiente); // 200 - 50 pagado
+        // Sin duplicados para la unidad con pago Y generó las demás unidades
+        $this->assertEquals(1, Expensa::where('periodo_id', $this->periodo->id)
+            ->where('unidad_id', $this->unidades[0]->id)->count());
+        $this->assertEquals(3, Expensa::where('periodo_id', $this->periodo->id)->count());
+    }
+
+    public function test_set_based_procesa_unidades_con_saldo_a_favor(): void
+    {
+        $categoria = CategoriaIngreso::create([
+            'nombre' => 'Expensas Saldo', 'color' => '#10B981', 'descripcion' => '', 'icono' => 'dollar-sign',
+            'creado_por' => User::factory()->create()->id,
+        ]);
+        $ingreso = Ingreso::create([
+            'numero_recibo' => 'REC-TEST-3',
+            'fecha' => now()->toDateString(),
+            'categoria_ingreso_id' => $categoria->id,
+            'tipo_ingreso' => 'expensa',
+            'importe' => 120,
+            'monto_total' => 120,
+            'metodo_pago' => 'efectivo',
+            'creado_por' => User::factory()->create()->id,
+        ]);
+
+        // Saldo a favor de 120 Bs para la primera unidad (sin deuda histórica)
+        $this->service->generarExpensasLote($this->periodo->id, [$this->unidades[1]->id]);
+        $expensaSaldo = Expensa::where('unidad_id', $this->unidades[1]->id)->first();
+        $expensaSaldo->update(['expensa_pendiente' => 0]);
+        \App\Models\SaldoAFavor::create([
+            'unidad_id' => $this->unidades[0]->id,
+            'ingreso_id' => $ingreso->id,
+            'monto_original' => 120,
+            'monto_aplicado' => 0,
+            'monto_saldo' => 120,
+            'estado' => 'disponible',
+            'creado_por' => User::factory()->create()->id,
+        ]);
+
+        $this->service->generarExpensasSetBased($this->periodo->id);
+
+        // La unidad con saldo nace con el saldo aplicado como pago (120 de 200)
+        $expensa = Expensa::where('unidad_id', $this->unidades[0]->id)->first();
+        $this->assertEquals(80.0, (float) $expensa->expensa_pendiente); // 200 - 120 aplicado
+
+        // El saldo quedó consumido
+        $saldo = \App\Models\SaldoAFavor::where('unidad_id', $this->unidades[0]->id)->first();
+        $this->assertEquals(0.0, (float) $saldo->monto_saldo);
+    }
 }
