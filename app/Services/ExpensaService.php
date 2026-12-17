@@ -23,6 +23,23 @@ class ExpensaService
      */
     public function generarExpensas(int $periodoId): array
     {
+        $unidadIds = $this->prepararCalculoExpensas($periodoId);
+
+        $resultados = $this->generarExpensasLote($periodoId, $unidadIds);
+
+        $this->invalidarCacheReportes();
+
+        return $resultados;
+    }
+
+    /**
+     * [PROGRESO] Validar el período y devolver los IDs de unidades a calcular.
+     * Paso 1 del cálculo por lotes (ver generarExpensasLote).
+     *
+     * @return int[]
+     */
+    public function prepararCalculoExpensas(int $periodoId): array
+    {
         $periodo = PeriodoExpensa::findOrFail($periodoId);
 
         // Validar que el período esté abierto
@@ -35,7 +52,28 @@ class ExpensaService
             throw new \Exception("El período {$periodo->nombre_periodo} no tiene los factores de agua calculados. Debe calcular los factores antes de generar las expensas.");
         }
 
-        $unidades = Unidad::activos()->get();
+        return Unidad::activos()->orderBy('id')->pluck('id')->all();
+    }
+
+    /**
+     * [PROGRESO] Generar expensas para UN LOTE de unidades.
+     *
+     * Misma lógica por unidad que generarExpensas(), pero acotada a un
+     * subconjunto: el componente de Livewire la invoca repetidamente (lotes
+     * de ~25) para mostrar progreso real en vivo sin que la petición
+     * expire. Cada lote es transaccional; los errores por unidad se
+     * acumulan igual que en el flujo original.
+     *
+     * @param  int[]  $unidadIds
+     * @return array{exitosas: int, errores: array, detalles: array}
+     */
+    public function generarExpensasLote(int $periodoId, array $unidadIds): array
+    {
+        $periodo = PeriodoExpensa::findOrFail($periodoId);
+
+        if ($periodo->estado !== 'abierto') {
+            throw new \Exception("El período debe estar abierto para calcular expensas");
+        }
 
         $resultados = [
             'exitosas' => 0,
@@ -46,20 +84,20 @@ class ExpensaService
         DB::beginTransaction();
 
         try {
-            foreach ($unidades as $unidad) {
+            foreach ($unidadIds as $unidadId) {
                 try {
                     // Usar bloqueo pesimista para evitar condiciones de carrera
-                    $expensa = $this->generarExpensaUnidadConBloqueo($periodoId, $unidad->id);
+                    $expensa = $this->generarExpensaUnidadConBloqueo($periodoId, $unidadId);
                     $resultados['exitosas']++;
                     $resultados['detalles'][] = [
-                        'unidad' => $unidad->nombre_completo,
+                        'unidad' => $expensa->unidad->nombre_completo,
                         'monto_total' => $expensa->monto_total,
                         'expensa_pendiente' => $expensa->expensa_pendiente,
                         'agua_pendiente' => $expensa->agua_pendiente,
                     ];
                 } catch (\Exception $e) {
                     $resultados['errores'][] = [
-                        'unidad' => $unidad->nombre_completo,
+                        'unidad' => Unidad::find($unidadId)?->nombre_completo ?? "Unidad #{$unidadId}",
                         'error' => $e->getMessage()
                     ];
                 }
@@ -71,9 +109,45 @@ class ExpensaService
             throw $e;
         }
 
-        $this->invalidarCacheReportes();
-
         return $resultados;
+    }
+
+    /**
+     * [PROGRESO] Preparar un recálculo por lotes: validaciones del recálculo,
+     * eliminación de las expensas existentes del período y devolución de los
+     * IDs de unidades a regenerar.
+     *
+     * Nota: a diferencia de recalcularExpensas(), la eliminación y la
+     * regeneración NO comparten transacción (el borrado se confirma antes
+     * del primer lote). Si el proceso se interrumpe a medias, basta con
+     * volver a ejecutar el recálculo para regenerar todo.
+     *
+     * @return int[]
+     */
+    public function prepararRecalculoExpensas(int $periodoId): array
+    {
+        $periodo = PeriodoExpensa::findOrFail($periodoId);
+
+        if ($periodo->estado === 'cerrado') {
+            throw new \Exception("No se puede recalcular un período cerrado. Reabra el período primero.");
+        }
+
+        // [REMEDIACIÓN-2.1] No destruir expensas con pagos registrados: el
+        // delete en cascada borraba ingreso_detalles (la evidencia de la
+        // aplicación del pago) mientras el recibo sobrevivía — deuda doble.
+        $hayPagos = IngresoDetalle::whereHas('expensa', function ($q) use ($periodoId) {
+            $q->where('periodo_id', $periodoId);
+        })->exists();
+
+        if ($hayPagos) {
+            throw new \Exception("No se puede recalcular: el período tiene pagos registrados. Anule los recibos primero o use el ajuste temporal.");
+        }
+
+        DB::transaction(function () use ($periodoId) {
+            Expensa::where('periodo_id', $periodoId)->delete();
+        });
+
+        return Unidad::activos()->orderBy('id')->pluck('id')->all();
     }
 
     /**

@@ -249,6 +249,59 @@
         @endif
     @endif
 
+    {{-- [PROGRESO] Modal en vivo del cálculo por lotes. Cada tick del poll
+        procesa un lote de unidades y actualiza la barra — feedback real de
+        cuántas van, sin bloquear y sin clicks repetidos --}}
+    @if($calculando && $modo !== 'individual')
+        <div class="fixed inset-0 z-50 bg-gray-900 bg-opacity-75 overflow-y-auto"
+             wire:poll.500ms="procesarSiguienteLote()">
+            <div class="flex items-center justify-center min-h-screen p-4">
+                <div class="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 text-center">
+                    <svg class="animate-spin mx-auto h-10 w-10 text-indigo-600 mb-4" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+
+                    <h3 class="text-lg font-semibold text-gray-900">
+                        {{ $operacionActual === 'recalculo' ? 'Recalculando expensas' : 'Calculando expensas' }}
+                    </h3>
+                    <p class="text-sm text-gray-500 mt-1">
+                        {{ $progresoProcesadas }} de {{ $progresoTotal }} unidades procesadas
+                    </p>
+
+                    {{-- Barra de progreso --}}
+                    @php
+                        $porcentaje = $progresoTotal > 0
+                            ? min(100, (int) round($progresoProcesadas / $progresoTotal * 100))
+                            : 0;
+                    @endphp
+                    <div class="mt-4 w-full bg-gray-200 rounded-full h-4 overflow-hidden">
+                        <div class="bg-indigo-600 h-4 rounded-full transition-all duration-300"
+                             style="width: {{ $porcentaje }}%"></div>
+                    </div>
+                    <p class="text-2xl font-bold text-indigo-600 mt-2">{{ $porcentaje }}%</p>
+
+                    {{-- Contadores en vivo --}}
+                    <div class="grid grid-cols-2 gap-3 mt-4">
+                        <div class="bg-green-50 border border-green-200 rounded-lg p-3">
+                            <p class="text-xs text-green-600 font-medium">Exitosas</p>
+                            <p class="text-xl font-bold text-green-700">{{ $progresoExitosas }}</p>
+                        </div>
+                        <div class="bg-red-50 border border-red-200 rounded-lg p-3">
+                            <p class="text-xs text-red-600 font-medium">Errores</p>
+                            <p class="text-xl font-bold text-red-700">{{ count($erroresAcumulados) }}</p>
+                        </div>
+                    </div>
+
+                    <p class="text-xs text-gray-400 mt-4 flex items-center justify-center gap-1">
+                        <i class="fas fa-info-circle"></i>
+                        No cierres ni recargues esta página hasta que termine
+                    </p>
+                </div>
+            </div>
+        </div>
+    @endif
+
     <!-- Resultados -->
     @if($resultados && !$calculando)
         <div class="bg-white rounded-lg shadow p-6 mt-6">
