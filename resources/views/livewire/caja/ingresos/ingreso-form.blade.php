@@ -563,8 +563,12 @@
                         </h2>
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-                            <label class="border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'generar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
-                                <input type="radio" value="generar" wire:model.live="qrModo" class="sr-only">
+                            {{-- Botones wire:click ($set) en vez de radios: los
+                                change events de inputs se pierden tras el morph
+                                con doble Alpine; la delegación de Livewire no --}}
+                            <button type="button"
+                                    wire:click="$set('qrModo', 'generar')"
+                                    class="text-left border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'generar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
                                 <div class="flex items-start gap-2">
                                     <i class="fas fa-qrcode text-emerald-600 mt-0.5"></i>
                                     <div>
@@ -574,10 +578,11 @@
                                         </p>
                                     </div>
                                 </div>
-                            </label>
+                            </button>
 
-                            <label class="border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'registrar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
-                                <input type="radio" value="registrar" wire:model.live="qrModo" class="sr-only">
+                            <button type="button"
+                                    wire:click="$set('qrModo', 'registrar')"
+                                    class="text-left border rounded-lg p-3 cursor-pointer transition @if($qrModo === 'registrar') border-emerald-500 bg-emerald-50 @else border-gray-300 hover:bg-gray-50 @endif">
                                 <div class="flex items-start gap-2">
                                     <i class="fas fa-clipboard-check text-indigo-600 mt-0.5"></i>
                                     <div>
@@ -587,7 +592,7 @@
                                         </p>
                                     </div>
                                 </div>
-                            </label>
+                            </button>
                         </div>
 
                         @if($qrModo === 'generar')
@@ -959,10 +964,14 @@
                     </div>
 
                     <div class="flex flex-col gap-2">
-                        <a href="{{ route('caja.ingresos.pdf.descargar', $qrIngresoId) }}"
+                        {{-- Ver en pestaña nueva (stream inline): el admin decide
+                            ahí si imprime o descarga — no descarga automático --}}
+                        <a href="{{ route('caja.ingresos.pdf', $qrIngresoId) }}"
+                           target="_blank"
+                           rel="noopener"
                            class="w-full bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg transition font-medium text-center">
                             <i class="fas fa-file-pdf mr-1"></i>
-                            Descargar recibo PDF
+                            Ver recibo PDF
                         </a>
                         <button type="button"
                                 wire:click="finalizarQrCaja"
@@ -974,12 +983,4 @@
             </div>
         </div>
     @endif
-
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            @this.on('ver-comprobante', (ruta) => {
-                console.log('Ver comprobante:', ruta);
-            });
-        });
-    </script>
 </div>
