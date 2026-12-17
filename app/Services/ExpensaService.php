@@ -15,6 +15,38 @@ use Illuminate\Support\Facades\Log;
 
 class ExpensaService
 {
+    /*
+    | [RENDIMIENTO] Memoización por INSTANCIA del service. El service se
+    | re-resuelve en cada petición (cada lote), así que la memo vive solo
+    | dentro de un lote: datos siempre frescos, pero sin repetir las mismas
+    | queries 300+ veces dentro del lote.
+    |
+    | Antes: por CADA unidad se ejecutaban ~20 queries y calcularDeudaHistorica
+    | se llamaba 3 veces (2 de ellas SOLO para el log), hidratando cientos de
+    | filas cada vez → 331 unidades ≈ 6600+ queries y minutos de espera.
+    */
+    protected array $memoPeriodos = [];
+
+    /** @var array<int, array<int, ?LecturaMedidor>> [periodoId => [unidadId => lectura]] */
+    protected array $memoLecturas = [];
+
+    protected function periodoMemo(int $periodoId): PeriodoExpensa
+    {
+        return $this->memoPeriodos[$periodoId] ??= PeriodoExpensa::findOrFail($periodoId);
+    }
+
+    protected function lecturaMemo(int $periodoId, int $unidadId): ?LecturaMedidor
+    {
+        if (!array_key_exists($periodoId, $this->memoLecturas)) {
+            // Una sola query trae TODAS las lecturas del período (lote)
+            $this->memoLecturas[$periodoId] = LecturaMedidor::where('periodo_id', $periodoId)
+                ->get()
+                ->keyBy('unidad_id');
+        }
+
+        return $this->memoLecturas[$periodoId][$unidadId] ?? null;
+    }
+
     /**
      * Generar todas las expensas para un período
      *
@@ -174,7 +206,7 @@ class ExpensaService
      */
     public function generarExpensaUnidad(int $periodoId, Unidad $unidad): Expensa
     {
-        $periodo = PeriodoExpensa::findOrFail($periodoId);
+        $periodo = $this->periodoMemo($periodoId);
 
         // [REMEDIACIÓN-2.1] Guard interno de estado: la inmutabilidad del
         // período cerrado se aplica AQUÍ (fuente única), no en cada caller.
@@ -187,10 +219,11 @@ class ExpensaService
         // 1. Calcular montos de emisión (no cambian si el periodo está cerrado)
         $montoExpensa = $this->calcularMontoExpensa($unidad);
         $montoAgua = $unidad->tiene_medidor
-            ? $this->calcularMontoAgua($periodoId, $unidad->id)
+            ? $this->calcularMontoAgua($periodoId, $unidad)
             : 0;
 
         // 2. Obtener deuda histórica (calculado al vuelo, sin columna deuda_anterior)
+        //    [RENDIMIENTO] Se calcula UNA sola vez (antes el log la recalculaba 2 veces más)
         $deudaHistorica = $this->calcularDeudaHistorica($unidad->id, $periodoId);
 
         // 3. Obtener y aplicar saldos a favor disponibles
@@ -258,13 +291,13 @@ class ExpensaService
         // parcial según cubra el saldo.
         $this->aplicarSaldoAFavorANuevaExpensa($expensa);
 
-        Log::info('Expensa generada', [
+        // [RENDIMIENTO] Log liviano por unidad: los cálculos de deuda
+        // "antes/después" del log antiguo duplicaban el costo de cada unidad
+        Log::debug('Expensa generada', [
             'periodo' => $periodo->nombre_periodo,
             'unidad' => $unidad->nombre_completo,
             'monto_total' => $montoTotal,
             'saldo_a_favor_aplicado' => $saldoAFavorAplicado,
-            'deuda_historica_antes' => $this->calcularDeudaHistorica($unidad->id, $periodoId) + $saldoAFavorAplicado,
-            'deuda_historica_despues' => $this->calcularDeudaHistorica($unidad->id, $periodoId),
         ]);
 
         return $expensa;
@@ -369,26 +402,23 @@ class ExpensaService
      */
     protected function calcularDeudaHistorica(int $unidadId, int $periodoIdActual): float
     {
-        $periodoActual = PeriodoExpensa::find($periodoIdActual);
+        $periodoActual = $this->periodoMemo($periodoIdActual);
 
-        // Buscar expensas de períodos ANTERIORES
-        $expensasAnteriores = Expensa::where('unidad_id', $unidadId)
-            ->whereHas('periodo', function ($query) use ($periodoActual) {
-                $query->where(function ($q) use ($periodoActual) {
-                    $q->where('año', '<', $periodoActual->año)
+        // [RENDIMIENTO] Agregado en SQL (1 fila de resultado) en vez de
+        // hidratar TODAS las expensas anteriores de la unidad con whereHas
+        $deuda = Expensa::where('unidad_id', $unidadId)
+            ->join('periodos_expensa as pe', 'pe.id', '=', 'expensas.periodo_id')
+            ->where(function ($query) use ($periodoActual) {
+                $query->where('pe.año', '<', $periodoActual->año)
                       ->orWhere(function ($q2) use ($periodoActual) {
-                          $q2->where('año', '=', $periodoActual->año)
-                             ->where('mes', '<', $periodoActual->mes);
+                          $q2->where('pe.año', '=', $periodoActual->año)
+                             ->where('pe.mes', '<', $periodoActual->mes);
                       });
-                });
             })
-            ->get();
+            ->selectRaw('COALESCE(SUM(expensas.expensa_pendiente), 0) + COALESCE(SUM(expensas.agua_pendiente), 0) AS deuda')
+            ->value('deuda');
 
-        // Sumar saldos pendientes (cálculo al vuelo)
-        $deudaTotal = $expensasAnteriores->sum('expensa_pendiente')
-                    + $expensasAnteriores->sum('agua_pendiente');
-
-        return max(0, $deudaTotal);
+        return max(0, (float) $deuda);
     }
 
     /**
@@ -458,22 +488,22 @@ class ExpensaService
      * Calcular el monto de agua para una unidad
      * Fórmula: consumo_m3 × factor_agua (según categoría de la unidad)
      *
+     * [RENDIMIENTO] Usa el modelo de unidad recibido y memoiza el período y
+     * las lecturas (1 query de lecturas por LOTE en vez de 1 por unidad).
+     *
      * @param int $periodoId
-     * @param int $unidadId
+     * @param Unidad $unidad
      * @return float
      */
-    protected function calcularMontoAgua(int $periodoId, int $unidadId): float
+    protected function calcularMontoAgua(int $periodoId, Unidad $unidad): float
     {
-        $periodo = PeriodoExpensa::findOrFail($periodoId);
-        $unidad = Unidad::findOrFail($unidadId);
+        $periodo = $this->periodoMemo($periodoId);
 
         if (is_null($periodo->factor_domiciliario) || is_null($periodo->factor_comercial)) {
             throw new \Exception("El período {$periodo->nombre_periodo} no tiene los factores de agua calculados");
         }
 
-        $lectura = LecturaMedidor::where('periodo_id', $periodoId)
-            ->where('unidad_id', $unidadId)
-            ->first();
+        $lectura = $this->lecturaMemo($periodoId, $unidad->id);
 
         if (!$lectura) {
             return 0;
