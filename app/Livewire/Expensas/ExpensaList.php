@@ -10,6 +10,7 @@ use Livewire\Component;
 use Livewire\Attributes\Computed;
 use Livewire\WithPagination;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Support\Facades\Log;
 
 class ExpensaList extends Component
 {
@@ -30,6 +31,18 @@ class ExpensaList extends Component
     public $unidadIdGenerando = null;
     public $propietarioIdRegenerando = null;
     public $generando = false;
+
+    // === [PROGRESO] Generación/recálculo por lotes con barra en vivo ===
+    // (mismo mecanismo que Periodos\CalcularExpensas: lotes de 25 unidades
+    // por tick de wire:poll, con modal de progreso real en la lista)
+    public array $loteIdsPendientes = [];
+    public int $progresoTotal = 0;
+    public int $progresoProcesadas = 0;
+    public int $progresoExitosas = 0;
+    public array $erroresAcumulados = [];
+    public string $operacionLote = 'calculo'; // 'calculo' | 'recalculo'
+
+    const TAMANO_LOTE = 25;
 
     protected ExpensaService $expensaService;
 
@@ -216,7 +229,7 @@ class ExpensaList extends Component
     }
 
     /**
-     * Generar todas las expensas del período
+     * Generar todas las expensas del período (por lotes, con progreso en vivo)
      */
     public function generarTodasExpensas()
     {
@@ -226,48 +239,18 @@ class ExpensaList extends Component
                 throw new \Exception('Debe seleccionar un período primero');
             }
 
-            if ($this->periodo->estado !== 'abierto') {
-                throw new \Exception('Solo se pueden generar expensas en períodos abiertos');
-            }
+            // Preparar: valida período abierto + factores, lista unidades
+            $this->loteIdsPendientes = $this->expensaService->prepararCalculoExpensas($this->periodoId);
 
-            // Validar que el período esté completo
-            $validacion = $this->expensaService->validarPeriodoCompleto($this->periodoId);
-            if (!$validacion['valido']) {
-                $errores = implode(', ', $validacion['errores']);
-                throw new \Exception("El período no está completo: {$errores}");
-            }
-
-            $this->generando = true;
-
-            // Generar todas las expensas del período
-            $resultados = $this->expensaService->generarExpensas($this->periodoId);
-
-            $mensaje = "Se generaron {$resultados['exitosas']} expensas";
-            if (!empty($resultados['errores'])) {
-                $mensaje .= " con " . count($resultados['errores']) . " errores";
-            }
-
-            $this->dispatch('alerta', [
-                'tipo' => 'success',
-                'titulo' => 'Expensas generadas',
-                'mensaje' => $mensaje,
-            ]);
-
-            // Si hubo errores, mostrar advertencias
-            if (!empty($resultados['errores'])) {
-                foreach ($resultados['errores'] as $error) {
-                    \Log::warning("Error generando expensa: {$error['unidad']} - {$error['error']}");
-                }
-            }
-
+            $this->iniciarProgresoLote('calculo');
+            $this->procesarSiguienteLote();
         } catch (\Exception $e) {
+            $this->generando = false;
             $this->dispatch('alerta', [
                 'tipo' => 'error',
                 'titulo' => 'Error',
                 'mensaje' => $e->getMessage(),
             ]);
-        } finally {
-            $this->generando = false;
         }
     }
 
@@ -310,7 +293,7 @@ class ExpensaList extends Component
     }
 
     /**
-     * Recalcular todas las expensas del período
+     * Recalcular todas las expensas del período (por lotes, con progreso)
      */
     public function recalcularExpensas()
     {
@@ -320,29 +303,102 @@ class ExpensaList extends Component
                 throw new \Exception('Debe seleccionar un período primero');
             }
 
-            if ($this->periodo->estado === 'cerrado') {
-                throw new \Exception('No se puede recalcular un período cerrado. Reabra el período primero.');
-            }
+            // Preparar: valida estado + pagos registrados, borra expensas del período
+            $this->loteIdsPendientes = $this->expensaService->prepararRecalculoExpensas($this->periodoId);
 
-            $this->generando = true;
-
-            $resultados = $this->expensaService->recalcularExpensas($this->periodoId);
-
-            $this->dispatch('alerta', [
-                'tipo' => 'success',
-                'titulo' => 'Expensas recalculadas',
-                'mensaje' => "Se recalculon {$resultados['exitosas']} expensas correctamente",
-            ]);
-
+            $this->iniciarProgresoLote('recalculo');
+            $this->procesarSiguienteLote();
         } catch (\Exception $e) {
+            $this->generando = false;
             $this->dispatch('alerta', [
                 'tipo' => 'error',
                 'titulo' => 'Error',
                 'mensaje' => $e->getMessage(),
             ]);
-        } finally {
-            $this->generando = false;
         }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | [PROGRESO] Cálculo por lotes (compartido por generar y recalcular)
+    |--------------------------------------------------------------------------
+    */
+
+    protected function iniciarProgresoLote(string $operacion): void
+    {
+        $this->operacionLote = $operacion;
+        $this->progresoTotal = count($this->loteIdsPendientes);
+        $this->progresoProcesadas = 0;
+        $this->progresoExitosas = 0;
+        $this->erroresAcumulados = [];
+        $this->generando = true;
+    }
+
+    /**
+     * Procesar el siguiente lote (invocado por wire:poll mientras generando)
+     */
+    public function procesarSiguienteLote(): void
+    {
+        if (!$this->generando || empty($this->loteIdsPendientes)) {
+            return;
+        }
+
+        $lote = array_splice($this->loteIdsPendientes, 0, self::TAMANO_LOTE);
+
+        try {
+            $resultado = $this->expensaService->generarExpensasLote($this->periodoId, $lote);
+            $this->progresoExitosas += $resultado['exitosas'];
+            $this->erroresAcumulados = array_merge($this->erroresAcumulados, $resultado['errores']);
+        } catch (\Exception $e) {
+            Log::warning('Lote de expensas falló (lista)', [
+                'periodo_id' => $this->periodoId,
+                'unidades' => $lote,
+                'error' => $e->getMessage(),
+            ]);
+            $this->erroresAcumulados[] = [
+                'unidad' => 'Lote (' . count($lote) . ' unidades)',
+                'error' => $e->getMessage(),
+            ];
+        }
+
+        $this->progresoProcesadas += count($lote);
+
+        if (empty($this->loteIdsPendientes)) {
+            $this->finalizarGeneracionLote();
+        }
+    }
+
+    protected function finalizarGeneracionLote(): void
+    {
+        $this->generando = false;
+
+        app(\App\Services\ReporteService::class)->invalidarCacheReportes();
+
+        $esRecalculo = $this->operacionLote === 'recalculo';
+
+        Log::info($esRecalculo ? 'Expensas recalculadas (lista)' : 'Expensas generadas (lista)', [
+            'periodo_id' => $this->periodoId,
+            'usuario' => auth()->user()?->id,
+            'exitosas' => $this->progresoExitosas,
+            'errores' => count($this->erroresAcumulados),
+        ]);
+
+        foreach ($this->erroresAcumulados as $error) {
+            \Log::warning("Error generando expensa: {$error['unidad']} - {$error['error']}");
+        }
+
+        $mensaje = ($esRecalculo ? 'Se recalcularon ' : 'Se generaron ')
+            . $this->progresoExitosas . ' expensas';
+
+        if (count($this->erroresAcumulados) > 0) {
+            $mensaje .= ' con ' . count($this->erroresAcumulados) . ' errores';
+        }
+
+        $this->dispatch('alerta', [
+            'tipo' => count($this->erroresAcumulados) > 0 ? 'warning' : 'success',
+            'titulo' => $esRecalculo ? 'Expensas recalculadas' : 'Expensas generadas',
+            'mensaje' => $mensaje,
+        ]);
     }
 
     /**
